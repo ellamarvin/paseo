@@ -6,7 +6,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { AgentManager, type AgentManagerEvent } from "../../agent-manager.js";
 import { OmpAgentClient, type OmpProviderIdleScheduler } from "./agent.js";
-import type { OmpModel } from "./rpc-types.js";
+import type { OmpModel, OmpThinkingLevel } from "./rpc-types.js";
 import { FakeOmp, type FakeOmpSession } from "./test-utils/fake-omp.js";
 
 // What a managed consumer sees of one OMP agent: these tests drive the provider only through AgentManager.
@@ -39,8 +39,24 @@ class ManualIdleScheduler implements OmpProviderIdleScheduler {
   }
 }
 
-async function managed(options: { scheduler?: OmpProviderIdleScheduler; deadlineMs?: number } = {}) {
+async function managed(
+  options: { scheduler?: OmpProviderIdleScheduler; deadlineMs?: number; setup?: (session: FakeOmpSession) => void } = {},
+) {
   const runtime = new FakeOmp();
+  const setup = options.setup;
+  if (setup) {
+    // The agent's own session: catalog and controls probes run without one.
+    const start = runtime.startSession.bind(runtime);
+    let pending = true;
+    runtime.startSession = async (input) => {
+      const session = await start(input);
+      if (pending && !input.noSession && !input.extraArgs?.includes("--no-session")) {
+        pending = false;
+        setup(session);
+      }
+      return session;
+    };
+  }
   const logger = createTestLogger();
   const manager = new AgentManager({
     clients: {
@@ -61,6 +77,17 @@ async function managed(options: { scheduler?: OmpProviderIdleScheduler; deadline
     rmSync(workdir, { recursive: true, force: true });
   });
   return { runtime, manager, agentId: agent.id, session: runtime.latestSession() };
+}
+
+/**
+ * The next session resumes a session file that saved `saved` as its thinking level, as OMP does when it applied a level
+ * (model-controls appends it) and no explicit `--thinking` outranks it at launch.
+ */
+function resumesSavedThinking(runtime: FakeOmp, saved: OmpThinkingLevel) {
+  runtime.queueSessionSetup((next) => {
+    const level = (runtime.recordedLaunches.at(-1)?.thinkingOptionId as OmpThinkingLevel | undefined) ?? saved;
+    next.state = { ...next.state, thinkingLevel: level === "auto" ? "medium" : level, configuredThinkingLevel: level };
+  });
 }
 
 /** Holds the first call of `method` on `session` until released; the call then answers with `answer()`. */
@@ -134,10 +161,10 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     expect(session.setThinkingLevelRequests).toEqual([]);
   });
 
-  test("a thinking level the live runtime acknowledged is refused when that runtime exits during the final read, and the next runtime never launches with it", async () => {
+  test("a thinking level the live runtime acknowledged is refused when that runtime exits during the final read, and the next runtime runs the accepted one, not the level its session saved", async () => {
     const { runtime, manager, agentId, session } = await managed();
     const before = manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId;
-    expect(before).not.toBe("high");
+    expect(before).toBe("medium"); // inherited: no option was set at launch
     const held = holdFirst(session, "getState", () => ({ ...session.state }));
     const setting = manager.setAgentThinkingOption(agentId, "high");
     await held.called;
@@ -147,10 +174,26 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     await expect(setting).rejects.toThrow(/runtime changed/);
     expect(manager.getAgent(agentId)?.config.thinkingOptionId).not.toBe("high");
 
+    resumesSavedThinking(runtime, "high"); // OMP saved the refused level in the session file before acknowledging
     await manager.setAgentMode(agentId, "write");
-    expect(runtime.latestSession()).not.toBe(session);
-    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).not.toBe("high");
-    expect(manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId).toBe(before);
+    const replacement = runtime.latestSession();
+    expect(replacement).not.toBe(session);
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("medium"); // explicit: it outranks the saved level
+    expect(replacement.state.thinkingLevel).toBe("medium");
+    expect(manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId).toBe("medium");
+  });
+
+  test("an adaptive selection inherited at launch stays adaptive in the replacement, not frozen at the level it picked", async () => {
+    const { runtime, manager, agentId, session } = await managed({
+      setup: (opened) => {
+        opened.state = { ...opened.state, thinkingLevel: "medium", configuredThinkingLevel: "auto" };
+      },
+    });
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    resumesSavedThinking(runtime, "high");
+    await manager.setAgentMode(agentId, "write");
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("auto");
+    expect(runtime.latestSession().state.configuredThinkingLevel).toBe("auto");
   });
 
   test("a thinking level the daemon recorded is what the next runtime launches with", async () => {

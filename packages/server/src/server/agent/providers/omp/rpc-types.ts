@@ -188,6 +188,9 @@ export const OmpSessionStateSchema = z
   .object({
     model: OmpModelSchema.nullable().optional(),
     thinkingLevel: OmpThinkingLevelSchema.optional(),
+    // The user's selection (`auto` while adaptive effort picks `thinkingLevel`); OMP's `get_state` reports it. A string:
+    // an unknown selection is ignored where it is read (normalizeOmpThinkingOption), never a failed state.
+    configuredThinkingLevel: z.string().optional(),
     isStreaming: z.boolean(),
     isCompacting: z.boolean(),
     hasPendingAsyncWork: z.boolean().optional(),

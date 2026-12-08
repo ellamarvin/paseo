@@ -226,6 +226,11 @@ interface OmpAgentSessionOptions {
     modeId: string,
     /** The Fast the daemon last accepted, to restore before the replacement publishes or runs anything. */
     fastMode: boolean | undefined,
+    /**
+     * The thinking selection the daemon last accepted, passed as an explicit `--thinking` (which outranks the level OMP
+     * saved in the resumed session, where a refused acknowledgement may sit).
+     */
+    thinkingOptionId: string | undefined,
   ) => Promise<{
     runtimeSession: OmpRuntimeSession;
     hostTools?: OmpHostToolRouter;
@@ -324,6 +329,11 @@ function normalizeOmpThinkingOption(value: string | null | undefined): OmpThinki
     return null;
   }
   return isOmpThinkingLevel(value) ? value : null;
+}
+
+/** The thinking selection a session runs with: the configured one when OMP reports it (`auto` stays `auto`), else the level. */
+function selectedThinking(state: OmpSessionState): OmpThinkingLevel | undefined {
+  return normalizeOmpThinkingOption(state.configuredThinkingLevel ?? state.thinkingLevel) ?? undefined;
 }
 
 function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
@@ -754,6 +764,11 @@ export class OmpAgentSession implements AgentSession {
   private readonly pendingPromptResults = new Map<string, OmpPromptResult>();
   private pendingNoTurnCompletionAbort: AbortController | null = null;
   private lastKnownThinkingOptionId: string | null;
+  /**
+   * The thinking selection the daemon last accepted: as opened (the configured selection OMP reported when no option was
+   * set, an adaptive `auto` included), then each recorded change.
+   */
+  private acceptedThinking: OmpThinkingLevel | undefined;
   private manualCompactionRunning = false;
   private commandCache: AgentSlashCommand[] | null = null;
   private readonly subagentIndex = new OmpSubagentIndex();
@@ -843,6 +858,8 @@ export class OmpAgentSession implements AgentSession {
       normalizeOmpThinkingOption(options.config.thinkingOptionId) ??
       this.state.thinkingLevel ??
       null;
+    this.acceptedThinking =
+      normalizeOmpThinkingOption(options.config.thinkingOptionId) ?? selectedThinking(this.state);
     this.attachRuntime(this.runtimeSession);
   }
 
@@ -934,7 +951,9 @@ export class OmpAgentSession implements AgentSession {
   /** The daemon recorded this thinking level: a replacement runtime launches with it (`setThinkingOption` never writes it). */
   thinkingOptionCommitted(thinkingOptionId: string | null): void {
     const thinkingLevel = normalizeOmpThinkingOption(thinkingOptionId);
-    if (thinkingLevel) this.config.thinkingOptionId = thinkingLevel;
+    if (!thinkingLevel) return;
+    this.config.thinkingOptionId = thinkingLevel;
+    this.acceptedThinking = thinkingLevel;
   }
 
   /** A replacement runtime starts from the Fast the session has recorded, not the one it opened with. */
@@ -1281,6 +1300,7 @@ export class OmpAgentSession implements AgentSession {
         this.config.internal ? null : (this.state.sessionFile ?? null),
         modeId,
         this.acceptedFastMode,
+        this.acceptedThinking,
       );
       const next = restarted.runtimeSession;
       try {
@@ -1300,10 +1320,9 @@ export class OmpAgentSession implements AgentSession {
         this.watchBridge(restarted.hostTools);
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
         this.mcpStatus = null;
-        // The replacement launched with the recorded level: a level the dead runtime acknowledged but the daemon refused
-        // must not stand in for it in the runtime info.
-        this.lastKnownThinkingOptionId =
-          normalizeOmpThinkingOption(this.config.thinkingOptionId) ?? state.thinkingLevel ?? null;
+        // The replacement launched with the accepted selection: a level the dead runtime acknowledged but the daemon
+        // refused must not stand in for it in the runtime info.
+        this.lastKnownThinkingOptionId = this.acceptedThinking ?? state.thinkingLevel ?? null;
         this.runtimeDead = false;
         this.currentModeId = modeId;
         this.config.modeId = modeId;
@@ -2064,6 +2083,7 @@ export class OmpAgentSession implements AgentSession {
     }
     this.lastKnownThinkingOptionId = thinkingLevel;
     this.config.thinkingOptionId = thinkingLevel;
+    this.acceptedThinking = thinkingLevel;
     this.state = { ...this.state, thinkingLevel };
     this.emit({
       type: "thinking_option_changed",
@@ -3033,12 +3053,15 @@ export class OmpAgentClient implements AgentClient {
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
   ): OmpAgentSessionOptions["restartRuntime"] {
-    return async (sessionFile, modeId, fastMode) => {
+    return async (sessionFile, modeId, fastMode, thinkingOptionId) => {
       const launchMode = this.resolveLaunchMode(modeId, config.providerOptions);
       const next = await this.resolveRuntime(config.providerOptions).startSession({
         ...startInput,
         model: config.model,
-        thinkingOptionId: normalizeOmpThinkingOption(config.thinkingOptionId) ?? undefined,
+        thinkingOptionId:
+          normalizeOmpThinkingOption(thinkingOptionId) ??
+          normalizeOmpThinkingOption(config.thinkingOptionId) ??
+          undefined,
         modeId: launchMode.modeId,
         extraArgs: launchMode.extraArgs,
         ...(!startInput.noSession && sessionFile ? { session: sessionFile } : {}),
