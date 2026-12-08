@@ -244,6 +244,27 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("low");
   });
 
+  test("a change OMP makes after the reply back to the accepted level supersedes the request: read, commit and replacement run it", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    expect(manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId).toBe("medium");
+    const setLevel = session.setThinkingLevel.bind(session);
+    session.setThinkingLevel = (level, onReply) =>
+      setLevel(level, () => {
+        onReply?.();
+        // Same chunk, after the reply: OMP falls back to medium (a model fallback's clamp).
+        session.state = { ...session.state, thinkingLevel: "medium" };
+        session.emit({ type: "thinking_level_changed", thinkingLevel: "medium" });
+      });
+    await manager.setAgentThinkingOption(agentId, "high");
+    expect(session.setThinkingLevelRequests).toEqual(["high"]);
+    expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("medium");
+    expect(manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId).toBe("medium");
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    resumesSavedThinking(runtime, "high");
+    await manager.setAgentMode(agentId, "write");
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("medium");
+  });
+
   test("an adaptive selection inherited at launch stays adaptive in the replacement, not frozen at the level it picked", async () => {
     const { runtime, manager, agentId, session } = await managed({
       setup: (opened) => {

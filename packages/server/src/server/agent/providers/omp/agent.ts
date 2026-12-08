@@ -2119,11 +2119,12 @@ export class OmpAgentSession implements AgentSession {
       request.observed = thinkingLevel;
       return true;
     }
+    // OMP's own change after the RPC's reply is newer than its receipt, even when it lands back on the level already
+    // shown: the daemon's final read reports this one.
+    this.thinkingReceipt = null;
     if (thinkingLevel === this.lastKnownThinkingOptionId) {
       return true;
     }
-    // OMP's own change after the RPC's reply is newer than its receipt: the daemon's final read reports this one.
-    this.thinkingReceipt = null;
     this.lastKnownThinkingOptionId = thinkingLevel;
     this.config.thinkingOptionId = thinkingLevel;
     this.acceptedThinking = thinkingLevel;
