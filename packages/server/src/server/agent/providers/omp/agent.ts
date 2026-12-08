@@ -896,7 +896,10 @@ export class OmpAgentSession implements AgentSession {
     const requested = next?.fast_mode ?? false;
     if (!hasOmpFastMode(this.state)) throw new Error("OMP fast mode is unavailable");
     if (requested !== this.state.fastModeEnabled) {
-      const result = await this.runtimeSession.setFastMode(requested);
+      const runtime = this.runtimeSession;
+      const result = await runtime.setFastMode(requested);
+      // Answered by a runtime that has since died or been replaced: it describes no runtime the session has.
+      if (!this.isCurrentRuntime(runtime)) return {};
       this.state = {
         ...this.state,
         fastModeEnabled: result.enabled,
@@ -1148,8 +1151,10 @@ export class OmpAgentSession implements AgentSession {
    * OMP has not reported its own, so the list is not complete. Nothing when neither is known.
    */
   private mcpExtra(): { extra?: { mcp: Record<string, unknown> } } {
+    // A dead runtime has no connections, whatever it or the bridge it started last reported.
+    if (this.closed || this.runtimeDead) return {};
     const omp = this.mcpStatus?.sessionId === this.state.sessionId ? this.mcpStatus : null;
-    const bridged = this.closed ? [] : (this.hostTools?.bridge?.status() ?? []);
+    const bridged = this.hostTools?.bridge?.status() ?? [];
     if (!omp && !bridged.length) return {};
     const safe = bridged.filter((server) => SAFE_MCP_SERVER_NAME.test(server.name));
     const all = [
@@ -1187,6 +1192,18 @@ export class OmpAgentSession implements AgentSession {
     if (JSON.stringify(next) === JSON.stringify(this.mcpStatus)) return false;
     this.mcpStatus = next;
     return true;
+  }
+
+  /** The runtime the session speaks with, alive and not closed: only its replies and events change the session. */
+  private isCurrentRuntime(runtime: OmpRuntimeSession): boolean {
+    return !this.closed && !this.runtimeDead && runtime === this.runtimeSession;
+  }
+
+  /** The runtime is known dead: its MCP status (OMP's own and its bridge's) ends now. */
+  private retireRuntime(): void {
+    this.runtimeDead = true;
+    this.mcpStatus = null;
+    this.publishRuntimeInfo();
   }
 
   private publishRuntimeInfo(): void {
@@ -1243,15 +1260,16 @@ export class OmpAgentSession implements AgentSession {
         // correlate with prompts sent to the new one.
         this.pendingPromptResults.clear();
         this.backgroundJobKillRequestIds.clear();
+        // Runtime, bridge and state are installed together before anything is published, so the new bridge is never
+        // reported under the old session's id. A new OMP process numbers its MCP snapshots from 1 again.
         this.runtimeSession = next;
         this.hostTools = restarted.hostTools;
         this.watchBridge(restarted.hostTools);
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
-        // A new OMP process numbers its MCP snapshots from 1 again; the old one's is over.
         this.mcpStatus = null;
-        this.publishRuntimeInfo();
         this.runtimeDead = false;
         this.installState(state, next);
+        this.publishRuntimeInfo();
         this.currentModeId = modeId;
         this.config.modeId = modeId;
         this.clearBackgroundWork();
@@ -1603,7 +1621,9 @@ export class OmpAgentSession implements AgentSession {
       throw new Error(`OMP model id must include a provider: ${modelId}`);
     }
 
-    const model = await this.runtimeSession.setModel(parsedReference.provider, parsedReference.id);
+    const runtime = this.runtimeSession;
+    const model = await runtime.setModel(parsedReference.provider, parsedReference.id);
+    if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the model was being set");
     this.config.model = `${model.provider}/${model.id}`;
     await this.refreshState();
     return { model: modelToId(this.state.model) };
@@ -1612,7 +1632,9 @@ export class OmpAgentSession implements AgentSession {
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
     const thinkingLevel =
       normalizeOmpThinkingOption(thinkingOptionId) ?? DEFAULT_OMP_THINKING_LEVEL;
-    await this.runtimeSession.setThinkingLevel(thinkingLevel);
+    const runtime = this.runtimeSession;
+    await runtime.setThinkingLevel(thinkingLevel);
+    if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the thinking level was being set");
     this.lastKnownThinkingOptionId = thinkingLevel;
     this.config.thinkingOptionId = thinkingLevel;
     this.state = {
@@ -2018,13 +2040,14 @@ export class OmpAgentSession implements AgentSession {
     }
     if (event.type === "model_changed") {
       void this.refreshState()
-        .then(() =>
+        .then((installed) => {
+          if (!installed) return; // a retired runtime's answer: nothing changed
           this.emit({
             type: "model_changed",
             provider: this.provider,
             runtimeInfo: this.runtimeInfoFromState(),
-          }),
-        )
+          });
+        })
         .catch((error: unknown) =>
           this.logger.debug({ err: error }, "OMP state unavailable after model change"),
         );
@@ -2088,7 +2111,7 @@ export class OmpAgentSession implements AgentSession {
       if (sessionId && sessionId !== this.state.sessionId) {
         // Another session than the one held: read OMP's state again, which binds both.
         void this.refreshState()
-          .then(() => this.publishRuntimeInfo())
+          .then((installed) => installed && this.publishRuntimeInfo())
           .catch((error: unknown) => this.logger.debug({ err: error }, "OMP state unavailable for MCP status"));
       } else if (this.acceptMcpStatus(mcp)) {
         this.publishRuntimeInfo();
@@ -2674,14 +2697,17 @@ export class OmpAgentSession implements AgentSession {
    * processing"; if the abort fails, replace the runtime on the next prompt.
    */
   private async failProviderIdleTurn(turnId: string | undefined): Promise<void> {
+    const runtime = this.runtimeSession;
     try {
-      await this.runtimeSession.abort();
+      await runtime.abort();
     } catch (error) {
+      // A fixed category: the error can quote what the child printed.
       this.logger.warn(
-        { err: error },
+        { failure: error instanceof Error ? error.name : "unknown" },
         "OMP idle deadline abort failed; the next prompt will replace the runtime",
       );
-      this.runtimeDead = true;
+      // A late failure of an abort sent to a runtime since replaced says nothing about the replacement.
+      if (runtime === this.runtimeSession && !this.closed) this.retireRuntime();
     }
     this.clearPendingExtensionUiRequests();
     if (this.closed || this.currentTurnIdForEvent() !== turnId) {
@@ -2696,9 +2722,10 @@ export class OmpAgentSession implements AgentSession {
     });
   }
 
-  private async refreshState(): Promise<void> {
+  /** Reads and installs the runtime's state; false when the answer came from a runtime no longer current. */
+  private async refreshState(): Promise<boolean> {
     const runtime = this.runtimeSession;
-    this.installState(await runtime.getState(), runtime);
+    return this.installState(await runtime.getState(), runtime);
   }
 
   // The runtime owns Fast: whatever it reports is what the session now runs with, so every state

@@ -209,15 +209,15 @@ describe("JsonlRpcProcess", () => {
     }
   });
 
-  test("includes buffered stderr when a request times out", async () => {
+  test("a request timeout names its phase and timing, never the child's stderr", async () => {
     const child = createInMemoryChildProcess();
     const transport = startProcess({ child, defaultRequestTimeoutMs: 50 });
 
     try {
-      child.stderr.write("still waiting");
+      child.stderr.write("SYNTHETIC-STDERR-7f3a");
 
       await expect(transport.request({ type: "hang" })).rejects.toThrow(
-        /JSONL RPC request timed out phase=hang elapsedMs=\d+ timeoutMs=50\nstill waiting/,
+        /^JSONL RPC request timed out phase=hang elapsedMs=\d+ timeoutMs=50$/,
       );
     } finally {
       await transport.close();

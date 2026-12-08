@@ -144,7 +144,14 @@ function createConnection(
         return await call(target, name, args, signal);
       } catch (error) {
         if (!isExpiredSession(error)) throw error;
-        return await call(await renew(target), name, args, signal);
+        const renewed = await renew(target);
+        try {
+          return await call(renewed, name, args, signal);
+        } catch (retryError) {
+          // The replacement expired too: that very client is lost (unless a later one already replaced it). One retry only.
+          if (isExpiredSession(retryError) && renewed === client) setLost(true);
+          throw retryError;
+        }
       }
     },
     close() {

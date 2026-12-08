@@ -20,6 +20,8 @@ interface HttpMcpOptions {
   holdInitialized?: boolean;
   /** Answers 503 to a request that would start a new session, as a server that is going away. */
   refuseNewSessions?: boolean;
+  /** Forgets a session the moment a tool call arrives on it and answers 404, as a server whose sessions keep expiring. */
+  expireOnToolCall?: boolean;
 }
 
 /** An authenticated Streamable HTTP MCP server, shaped like Hub's execution endpoint. */
@@ -50,6 +52,11 @@ export class HttpMcpFixture {
       const id = request.headers["mcp-session-id"];
       if (typeof id === "string") {
         const existing = fixture.transports.get(id);
+        if (existing && options.expireOnToolCall && isMethod(body, "tools/call")) {
+          fixture.transports.delete(id);
+          response.writeHead(404).end();
+          return;
+        }
         // The protocol answers an unknown session with 404, so the client starts a new one.
         if (existing) void existing.handleRequest(request, response, body);
         else response.writeHead(404).end();

@@ -2664,3 +2664,62 @@ test("OMP catalog sessions skip startup work that agent sessions keep", async ()
     expect(agentLaunch?.argv).not.toContain(flag);
   }
 });
+
+describe("OMP MCP status is the live runtime's alone", () => {
+  const echo = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "test-utils", "echo-mcp-server.mjs");
+  const bridged = { local: { type: "stdio" as const, command: process.execPath, args: [echo] } };
+  const report = (sessionId: string) => ({ sessionId, revision: 1, settled: true, servers: [{ name: "alpha", status: "connected" }] });
+
+  test("a refresh answered after the runtime died emits no model change", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const runtime = omp.runtime();
+    runtime.emit({ type: "model_changed" }); // its state read is in flight
+    runtime.emit({ type: "process_exit", error: "synthetic exit" });
+    await waitForImmediate();
+    expect(omp.eventTypes()).not.toContain("model_changed");
+    await omp.close();
+  });
+
+  test("a failed idle abort ends OMP's and the bridge's MCP status at once, and a later bridge event never restores it", async () => {
+    await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
+    const clock = freezeProviderClock();
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 50 });
+    await omp.start({ mcpServers: bridged });
+    const runtime = omp.runtime();
+    runtime.emit({ type: "mcp_update", mcp: report(runtime.state.sessionId) });
+    expect(omp.publishedMcp().at(-1)).toMatchObject({
+      servers: [{ name: "alpha", source: "omp" }, { name: "local", source: "paseo" }],
+    });
+    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", { isStreaming: true, isCompacting: false });
+    await scheduler.waitForWaits(1);
+    runtime.abortError = new Error("SYNTHETIC abort failure");
+    clock.advance(60);
+    scheduler.retry();
+    await expect(completion).rejects.toThrow(/provider idle/i);
+    expect(omp.publishedMcp().at(-1)).toBeUndefined();
+    // The dead runtime's bridge loses its server afterwards: still no MCP status.
+    const bridge = Reflect.get(Reflect.get(omp.requireSession(), "hostTools") as object, "bridge") as { close(): Promise<void> };
+    await bridge.close();
+    await waitForImmediate();
+    runtime.emit({ type: "mcp_update", mcp: report(runtime.state.sessionId) });
+    expect(omp.publishedMcp().at(-1)).toBeUndefined();
+    await omp.close();
+  });
+
+  test("a replacement runtime's bridge is never published under the old session's id", async () => {
+    await mkdir("/tmp/paseo-omp-agent-test", { recursive: true });
+    const omp = new OmpHarness();
+    await omp.start({ internal: true, mcpServers: bridged });
+    const before = omp.runtime().state.sessionId;
+    const published = omp.publishedMcp().length;
+    await omp.setMode("write");
+    const after = omp.runtime().state.sessionId;
+    expect(after).not.toBe(before);
+    const sinceReplace = omp.publishedMcp().slice(published) as Array<{ sessionId?: string } | undefined>;
+    expect(sinceReplace.length).toBeGreaterThan(0);
+    expect(sinceReplace.every((mcp) => mcp?.sessionId === after)).toBe(true);
+    await omp.close();
+  });
+});

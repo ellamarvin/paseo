@@ -99,3 +99,25 @@ test("an expired HTTP session is lost at once and recovers only when its renewal
     await server.close();
   }
 });
+
+test("a renewed session that expires on its one retry is lost, and the call is not retried again", async () => {
+  const server = await HttpMcpFixture.start({ token: "token", marker: "MARKER", expireOnToolCall: true });
+  try {
+    const connection = await connectMcpServer({
+      config: { type: "http", url: server.url, headers: { Authorization: "Bearer token" } },
+      cwd: tmpdir(),
+      env: {},
+      clientName: "paseo-test",
+    });
+    const seen: boolean[] = [];
+    connection.onStateChange(() => seen.push(connection.isOpen()));
+    await expect(connection.callTool("marker", {})).rejects.toThrow();
+    // Lost with the first session, open on its replacement, lost again when that one expired on the retry.
+    expect(seen).toEqual([false, true, false]);
+    expect(connection.isOpen()).toBe(false);
+    expect(server.initializedSessions).toBe(2);
+    await connection.close();
+  } finally {
+    await server.close();
+  }
+});

@@ -184,7 +184,8 @@ export class JsonlRpcProcess {
         this.pending.delete(id);
         reject(
           new JsonlRpcRequestTimeout(
-            `${this.diagnosticName} request timed out phase=${command.type} elapsedMs=${Date.now() - startedAt} timeoutMs=${requestTimeoutMs}\n${this.stderrBuffer}`.trim(),
+            // Phase and timing only: the child's stderr can hold anything it printed, and timeouts are logged.
+            `${this.diagnosticName} request timed out phase=${command.type} elapsedMs=${Date.now() - startedAt} timeoutMs=${requestTimeoutMs}`,
           ),
         );
       });
