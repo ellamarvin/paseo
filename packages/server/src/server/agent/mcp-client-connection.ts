@@ -90,6 +90,7 @@ function createConnection(
   };
   // Only the client in use speaks for the connection: a renewed one replaces a stale one's verdict.
   const watch = (target: Client) => {
+    // eslint-disable-next-line unicorn/prefer-add-event-listener -- the MCP SDK Client exposes an onclose callback, not an EventTarget.
     target.onclose = () => {
       if (target === client) setLost(true);
     };

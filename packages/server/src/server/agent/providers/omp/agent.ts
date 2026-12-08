@@ -333,7 +333,9 @@ function normalizeOmpThinkingOption(value: string | null | undefined): OmpThinki
 
 /** The thinking selection a session runs with: the configured one when OMP reports it (`auto` stays `auto`), else the level. */
 function selectedThinking(state: OmpSessionState): OmpThinkingLevel | undefined {
-  return normalizeOmpThinkingOption(state.configuredThinkingLevel ?? state.thinkingLevel) ?? undefined;
+  return (
+    normalizeOmpThinkingOption(state.configuredThinkingLevel ?? state.thinkingLevel) ?? undefined
+  );
 }
 
 function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
@@ -771,13 +773,17 @@ export class OmpAgentSession implements AgentSession {
    * OMP's own, so it neither records nor reports anything. Capture ends at the reply frame itself (`onReply`), so a
    * change OMP makes later, even in the same stdout chunk, is OMP's own.
    */
-  private thinkingRequest: { runtime: OmpRuntimeSession; observed?: OmpThinkingLevel } | null = null;
+  private thinkingRequest: { runtime: OmpRuntimeSession; observed?: OmpThinkingLevel } | null =
+    null;
   /**
    * What the last thinking RPC got from its runtime: the owned echo's selection, or none when OMP emitted nothing (an
    * unchanged clamp), in which case the final native state answers. Shown only to the daemon's final read
    * (`getRuntimeInfo`), never published, until the daemon records it (`thinkingOptionCommitted`).
    */
-  private thinkingReceipt: { runtime: OmpRuntimeSession; observed: OmpThinkingLevel | undefined } | null = null;
+  private thinkingReceipt: {
+    runtime: OmpRuntimeSession;
+    observed: OmpThinkingLevel | undefined;
+  } | null = null;
   /**
    * The thinking selection the daemon last accepted: as opened (the configured selection OMP reported when no option was
    * set, an adaptive `auto` included), then each recorded change.
@@ -841,7 +847,8 @@ export class OmpAgentSession implements AgentSession {
     this.state = options.initialState;
     this.openOptionsPatch = this.fastModeDifference(options.config.providerOptions?.fast_mode);
     // Accepted at open: what the runtime reported (the open patch tells the daemon so), whether or not an option was set.
-    if (typeof this.state.fastModeEnabled === "boolean") this.acceptedFastMode = this.state.fastModeEnabled;
+    if (typeof this.state.fastModeEnabled === "boolean")
+      this.acceptedFastMode = this.state.fastModeEnabled;
     // A replacement runtime starts from the Fast this one opened with, not the one it was asked for.
     if (typeof this.openOptionsPatch.fast_mode === "boolean")
       this.rememberFastMode(this.openOptionsPatch.fast_mode);
@@ -940,7 +947,8 @@ export class OmpAgentSession implements AgentSession {
       const runtime = this.runtimeSession;
       const result = await runtime.setFastMode(requested);
       // Answered by a runtime that has since died or been replaced: it set nothing the session has, so it is no success.
-      if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while fast mode was being set");
+      if (!this.isCurrentRuntime(runtime))
+        throw new Error("OMP runtime changed while fast mode was being set");
       this.state = {
         ...this.state,
         fastModeEnabled: result.enabled,
@@ -957,7 +965,8 @@ export class OmpAgentSession implements AgentSession {
    * has (what was asked, or what it kept when it could not change).
    */
   optionsCommitted(options: ProviderOptions): void {
-    if ("fast_mode" in options && typeof this.state.fastModeEnabled === "boolean") this.rememberFastMode(this.state.fastModeEnabled);
+    if ("fast_mode" in options && typeof this.state.fastModeEnabled === "boolean")
+      this.rememberFastMode(this.state.fastModeEnabled);
   }
 
   /** The daemon recorded this thinking level: a replacement runtime launches with it (`setThinkingOption` never writes it). */
@@ -1190,7 +1199,10 @@ export class OmpAgentSession implements AgentSession {
     // The daemon's read after a thinking RPC: what the live runtime made of it (the owned echo, else its final state).
     const receipt = this.thinkingReceipt;
     if (!receipt || !this.isCurrentRuntime(receipt.runtime)) return info;
-    return { ...info, thinkingOptionId: receipt.observed ?? selectedThinking(this.state) ?? info.thinkingOptionId };
+    return {
+      ...info,
+      thinkingOptionId: receipt.observed ?? selectedThinking(this.state) ?? info.thinkingOptionId,
+    };
   }
 
   private runtimeInfoFromState(): AgentRuntimeInfo {
@@ -1221,11 +1233,16 @@ export class OmpAgentSession implements AgentSession {
     if (!omp && !bridged.length) return {};
     const safe = bridged.filter((server) => SAFE_MCP_SERVER_NAME.test(server.name));
     const all = [
-      ...(omp?.servers ?? []).map((server) => ({ ...server, source: "omp" })),
-      ...safe.map((server) => ({ ...server, source: "paseo" })),
+      ...(omp?.servers ?? []).map((server) => ({
+        name: server.name,
+        status: server.status,
+        source: "omp",
+      })),
+      ...safe.map((server) => ({ name: server.name, status: server.status, source: "paseo" })),
     ];
     const servers = all.slice(0, 64);
-    const omitted = (omp?.omitted ?? 0) + bridged.length - safe.length + all.length - servers.length;
+    const omitted =
+      (omp?.omitted ?? 0) + bridged.length - safe.length + all.length - servers.length;
     return {
       extra: {
         mcp: {
@@ -1567,7 +1584,11 @@ export class OmpAgentSession implements AgentSession {
     // (mcpExtra reports nothing once closed, the bridge included).
     if (this.mcpStatus || this.hostTools?.bridge) {
       this.mcpStatus = null;
-      this.emit({ type: "runtime_info_changed", provider: this.provider, runtimeInfo: this.runtimeInfoFromState() });
+      this.emit({
+        type: "runtime_info_changed",
+        provider: this.provider,
+        runtimeInfo: this.runtimeInfoFromState(),
+      });
     }
     this.unsubscribeRuntime?.();
     this.usagePoller.close();
@@ -1699,7 +1720,8 @@ export class OmpAgentSession implements AgentSession {
     const model = await runtime.setModel(parsedReference.provider, parsedReference.id);
     const state = await runtime.getState();
     // Both answers must come from the runtime still current before anything is recorded as set.
-    if (!this.installState(state, runtime)) throw new Error("OMP runtime changed while the model was being set");
+    if (!this.installState(state, runtime))
+      throw new Error("OMP runtime changed while the model was being set");
     this.config.model = `${model.provider}/${model.id}`;
     return { model: modelToId(this.state.model) };
   }
@@ -1728,7 +1750,8 @@ export class OmpAgentSession implements AgentSession {
     } finally {
       if (this.thinkingRequest === request) this.thinkingRequest = null;
     }
-    if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the thinking level was being set");
+    if (!this.isCurrentRuntime(runtime))
+      throw new Error("OMP runtime changed while the thinking level was being set");
     // A runtime that never called back: the receipt is taken now.
     if (!receipt) this.thinkingReceipt = { runtime, observed: request.observed };
     // Nothing is published or recorded here: the daemon's final read sees the receipt, and only its commit
@@ -2141,19 +2164,7 @@ export class OmpAgentSession implements AgentSession {
     if (this.handleThinkingLevelChanged(event)) {
       return true;
     }
-    if (event.type === "model_changed") {
-      void this.refreshState()
-        .then((installed) => {
-          if (!installed) return; // a retired runtime's answer: nothing changed
-          this.emit({
-            type: "model_changed",
-            provider: this.provider,
-            runtimeInfo: this.runtimeInfoFromState(),
-          });
-        })
-        .catch((error: unknown) =>
-          this.logger.debug({ err: error }, "OMP state unavailable after model change"),
-        );
+    if (this.handleStateEvent(event)) {
       return true;
     }
     if (handleOmpHostToolRuntimeEvent(event, this.hostTools, this.runtimeSession, this.logger)) {
@@ -2208,19 +2219,6 @@ export class OmpAgentSession implements AgentSession {
       }
       return true;
     }
-    if (event.type === "mcp_update") {
-      const mcp = "mcp" in event ? event.mcp : undefined;
-      const sessionId = OmpMcpSnapshotSchema.safeParse(mcp).data?.sessionId;
-      if (sessionId && sessionId !== this.state.sessionId) {
-        // Another session than the one held: read OMP's state again, which binds both.
-        void this.refreshState()
-          .then((installed) => installed && this.publishRuntimeInfo())
-          .catch((error: unknown) => this.logger.debug({ err: error }, "OMP state unavailable for MCP status"));
-      } else if (this.acceptMcpStatus(mcp)) {
-        this.publishRuntimeInfo();
-      }
-      return true;
-    }
     const mappedEvent = mapOmpRuntimeEventToTimelineItem(event);
     if (!mappedEvent.handled) {
       return false;
@@ -2238,6 +2236,51 @@ export class OmpAgentSession implements AgentSession {
       );
     }
     return true;
+  }
+
+  /** The events that re-read or publish the runtime state: a model change and an MCP status update. */
+  private handleStateEvent(event: OmpRuntimeEvent): boolean {
+    if (event.type === "model_changed") {
+      this.refreshAfterModelChange();
+      return true;
+    }
+    if (event.type === "mcp_update") {
+      this.handleMcpUpdate(event);
+      return true;
+    }
+    return false;
+  }
+
+  private refreshAfterModelChange(): void {
+    void this.refreshState()
+      // A retired runtime's answer (not installed) changed nothing.
+      .then(
+        (installed) =>
+          installed &&
+          this.emit({
+            type: "model_changed",
+            provider: this.provider,
+            runtimeInfo: this.runtimeInfoFromState(),
+          }),
+      )
+      .catch((error: unknown) =>
+        this.logger.debug({ err: error }, "OMP state unavailable after model change"),
+      );
+  }
+
+  private handleMcpUpdate(event: OmpRuntimeEvent): void {
+    const mcp = "mcp" in event ? event.mcp : undefined;
+    const sessionId = OmpMcpSnapshotSchema.safeParse(mcp).data?.sessionId;
+    if (sessionId && sessionId !== this.state.sessionId) {
+      // Another session than the one held: read OMP's state again, which binds both.
+      void this.refreshState()
+        .then((installed) => installed && this.publishRuntimeInfo())
+        .catch((error: unknown) =>
+          this.logger.debug({ err: error }, "OMP state unavailable for MCP status"),
+        );
+    } else if (this.acceptMcpStatus(mcp)) {
+      this.publishRuntimeInfo();
+    }
   }
 
   private emitActiveToolCall(toolCallId: string): boolean {
@@ -2814,7 +2857,8 @@ export class OmpAgentSession implements AgentSession {
     }
     // Settled after the runtime was replaced, or the turn ended or another began: the prompts, questions and runtime
     // it would clear, retire or fail now belong to someone else.
-    if (this.closed || runtime !== this.runtimeSession || this.currentTurnIdForEvent() !== turnId) return;
+    if (this.closed || runtime !== this.runtimeSession || this.currentTurnIdForEvent() !== turnId)
+      return;
     if (abortFailed) this.retireRuntime();
     this.clearPendingExtensionUiRequests();
     this.resetActiveTurn({ terminalizeWork: true });
@@ -3042,7 +3086,11 @@ export class OmpAgentClient implements AgentClient {
         ...resumeConfig.config,
         model: modelToId(resumedState.model) ?? resumeConfig.config.model,
       };
-      const initialState = await this.restoreFastMode(runtimeSession, config.providerOptions?.fast_mode, resumedState);
+      const initialState = await this.restoreFastMode(
+        runtimeSession,
+        config.providerOptions?.fast_mode,
+        resumedState,
+      );
       return new OmpAgentSession({
         runtimeSession,
         hostTools,

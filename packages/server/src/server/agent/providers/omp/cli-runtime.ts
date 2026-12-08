@@ -338,7 +338,11 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     }
   }
 
-  private request(command: OmpRpcCommand, timeoutMs?: number | null, onResponse?: () => void): Promise<unknown> {
+  private request(
+    command: OmpRpcCommand,
+    timeoutMs?: number | null,
+    onResponse?: () => void,
+  ): Promise<unknown> {
     return this.process.request(OmpRpcCommandSchema.parse(command), timeoutMs, onResponse);
   }
 

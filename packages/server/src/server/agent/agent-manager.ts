@@ -3978,7 +3978,8 @@ export class AgentManager {
   /** The live runtime's epoch before a settings change; a session known to have none alive refuses it outright. */
   private liveRuntimeEpoch(agent: ActiveManagedAgent): number | undefined {
     const epoch = agent.session.runtimeEpoch?.();
-    if (epoch === -1) throw new Error("The agent's runtime is not running; its settings cannot change now");
+    if (epoch === -1)
+      throw new Error("The agent's runtime is not running; its settings cannot change now");
     return epoch;
   }
 

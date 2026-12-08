@@ -117,7 +117,9 @@ export function toStoredAgentRecord(
   } satisfies StoredAgentRecord;
 }
 
-function withoutLiveStatus(runtimeInfo: AgentRuntimeInfo | undefined): AgentRuntimeInfo | undefined {
+function withoutLiveStatus(
+  runtimeInfo: AgentRuntimeInfo | undefined,
+): AgentRuntimeInfo | undefined {
   if (!runtimeInfo?.extra || !("mcp" in runtimeInfo.extra)) return runtimeInfo;
   const { mcp: _live, ...extra } = runtimeInfo.extra;
   const { extra: _extra, ...rest } = runtimeInfo;

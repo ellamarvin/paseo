@@ -18,6 +18,12 @@ const snapshot = (sessionId: string, server: string) => ({
   servers: [{ name: server, status: "connected" }],
 });
 
+const serverNames = (mcp: { servers?: Array<{ name: string }> } | undefined) =>
+  (mcp?.servers ?? []).map((s) => s.name);
+const anyFast = (states: Array<{ fast: unknown }>) => states.some((state) => state.fast === true);
+const pendingIds = (manager: AgentManager, agentId: string) =>
+  manager.getPendingPermissions(agentId).map((p) => p.id);
+
 class ManualIdleScheduler implements OmpProviderIdleScheduler {
   private readonly retries: Array<() => void> = [];
   private waits = 0;
@@ -40,7 +46,11 @@ class ManualIdleScheduler implements OmpProviderIdleScheduler {
 }
 
 async function managed(
-  options: { scheduler?: OmpProviderIdleScheduler; deadlineMs?: number; setup?: (session: FakeOmpSession) => void } = {},
+  options: {
+    scheduler?: OmpProviderIdleScheduler;
+    deadlineMs?: number;
+    setup?: (session: FakeOmpSession) => void;
+  } = {},
 ) {
   const runtime = new FakeOmp();
   const setup = options.setup;
@@ -71,7 +81,9 @@ async function managed(
     logger,
   });
   const workdir = mkdtempSync(join(tmpdir(), "omp-managed-runtime-"));
-  const agent = await manager.createAgent({ provider: "omp", cwd: workdir }, undefined, { workspaceId: undefined });
+  const agent = await manager.createAgent({ provider: "omp", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
   onTestFinished(async () => {
     await manager.closeAgent(agent.id).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
@@ -85,8 +97,13 @@ async function managed(
  */
 function resumesSavedThinking(runtime: FakeOmp, saved: OmpThinkingLevel) {
   runtime.queueSessionSetup((next) => {
-    const level = (runtime.recordedLaunches.at(-1)?.thinkingOptionId as OmpThinkingLevel | undefined) ?? saved;
-    next.state = { ...next.state, thinkingLevel: level === "auto" ? "medium" : level, configuredThinkingLevel: level };
+    const level =
+      (runtime.recordedLaunches.at(-1)?.thinkingOptionId as OmpThinkingLevel | undefined) ?? saved;
+    next.state = {
+      ...next.state,
+      thinkingLevel: level === "auto" ? "medium" : level,
+      configuredThinkingLevel: level,
+    };
   });
 }
 
@@ -156,7 +173,9 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     expect(session.state.fastModeEnabled).toBe(false);
     session.emit({ type: "process_exit", error: "synthetic exit" });
     // Fast off is what the cached state says already: the provider would answer without asking any runtime.
-    await expect(manager.setAgentOptions(agentId, { fast_mode: false })).rejects.toThrow(/not running/);
+    await expect(manager.setAgentOptions(agentId, { fast_mode: false })).rejects.toThrow(
+      /not running/,
+    );
     await expect(manager.setAgentModel(agentId, "synthetic/late")).rejects.toThrow(/not running/);
     await expect(manager.setAgentThinkingOption(agentId, "high")).rejects.toThrow(/not running/);
     expect(session.setFastModeRequests).toEqual([]);
@@ -170,12 +189,15 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     // MCP status is present, so the exit publishes runtime info: it must not carry the uncommitted level.
     session.emit({ type: "mcp_update", mcp: snapshot(session.state.sessionId, "alpha") });
     await vi.waitFor(() =>
-      expect(manager.getAgent(agentId)?.runtimeInfo?.extra?.mcp).toMatchObject({ servers: [{ name: "alpha" }] }),
+      expect(manager.getAgent(agentId)?.runtimeInfo?.extra?.mcp).toMatchObject({
+        servers: [{ name: "alpha" }],
+      }),
     );
     const published: unknown[] = [];
     manager.subscribe(
       (event: AgentManagerEvent) => {
-        if (event.type === "agent_state" && event.agent.id === agentId) published.push(event.agent.runtimeInfo?.thinkingOptionId);
+        if (event.type === "agent_state" && event.agent.id === agentId)
+          published.push(event.agent.runtimeInfo?.thinkingOptionId);
       },
       { replayState: false },
     );
@@ -207,7 +229,9 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
   test("a clamp to the level already running emits nothing, and the final native state is what is recorded, not the request", async () => {
     const { manager, agentId, session } = await managed();
     session.state = { ...session.state, thinkingLevel: "high" }; // the model's ceiling, already running
-    session.thinkingLevelResult = (level) => ({ thinkingLevel: level === "xhigh" ? "high" : level });
+    session.thinkingLevelResult = (level) => ({
+      thinkingLevel: level === "xhigh" ? "high" : level,
+    });
     await manager.setAgentThinkingOption(agentId, "xhigh");
     expect(session.setThinkingLevelRequests).toEqual(["xhigh"]);
     expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
@@ -217,12 +241,18 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
   test("after an inherited auto, OMP pinning the level it ran (`/switch` with medium) is recorded and survives a replacement", async () => {
     const { runtime, manager, agentId, session } = await managed({
       setup: (opened) => {
-        opened.state = { ...opened.state, thinkingLevel: "medium", configuredThinkingLevel: "auto" };
+        opened.state = {
+          ...opened.state,
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "auto",
+        };
       },
     });
     expect(manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId).toBe("auto");
     session.emit({ type: "thinking_level_changed", thinkingLevel: "medium" });
-    await vi.waitFor(() => expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("medium"));
+    await vi.waitFor(() =>
+      expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("medium"),
+    );
     session.emit({ type: "process_exit", error: "synthetic exit" });
     resumesSavedThinking(runtime, "high");
     await manager.setAgentMode(agentId, "write");
@@ -268,7 +298,11 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
   test("an adaptive selection inherited at launch stays adaptive in the replacement, not frozen at the level it picked", async () => {
     const { runtime, manager, agentId, session } = await managed({
       setup: (opened) => {
-        opened.state = { ...opened.state, thinkingLevel: "medium", configuredThinkingLevel: "auto" };
+        opened.state = {
+          ...opened.state,
+          thinkingLevel: "medium",
+          configuredThinkingLevel: "auto",
+        };
       },
     });
     session.emit({ type: "process_exit", error: "synthetic exit" });
@@ -280,7 +314,9 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
 
   test("a thinking level the daemon recorded, as the live runtime clamped it, is what the next runtime runs", async () => {
     const { runtime, manager, agentId, session } = await managed();
-    session.thinkingLevelResult = (level) => ({ thinkingLevel: level === "xhigh" ? "high" : level }); // the model's ceiling
+    session.thinkingLevelResult = (level) => ({
+      thinkingLevel: level === "xhigh" ? "high" : level,
+    }); // the model's ceiling
     await manager.setAgentThinkingOption(agentId, "xhigh");
     expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
     session.emit({ type: "process_exit", error: "synthetic exit" });
@@ -292,7 +328,8 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
 
   test("an adaptive selection the daemon recorded stays adaptive in the next runtime", async () => {
     const { runtime, manager, agentId, session } = await managed();
-    session.thinkingLevelResult = (level) => (level === "auto" ? { thinkingLevel: "medium", configured: "auto" } : { thinkingLevel: level });
+    session.thinkingLevelResult = (level) =>
+      level === "auto" ? { thinkingLevel: "medium", configured: "auto" } : { thinkingLevel: level };
     await manager.setAgentThinkingOption(agentId, "auto");
     expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("auto");
     session.emit({ type: "process_exit", error: "synthetic exit" });
@@ -354,13 +391,20 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     const { runtime, manager, agentId, session } = await managed();
     session.emit({ type: "mcp_update", mcp: snapshot(session.state.sessionId, "alpha") });
     await vi.waitFor(() =>
-      expect(manager.getAgent(agentId)?.runtimeInfo?.extra?.mcp).toMatchObject({ servers: [{ name: "alpha" }] }),
+      expect(manager.getAgent(agentId)?.runtimeInfo?.extra?.mcp).toMatchObject({
+        servers: [{ name: "alpha" }],
+      }),
     );
     const start = runtime.startSession.bind(runtime);
     runtime.startSession = async (input) => {
       const next = await start(input);
       // The new process runs Fast, cannot turn it off when the accepted value is restored, and reports its own MCP servers.
-      next.state = { ...next.state, fastModeEnabled: true, fastModeActive: true, mcp: snapshot(next.state.sessionId, "beta") };
+      next.state = {
+        ...next.state,
+        fastModeEnabled: true,
+        fastModeActive: true,
+        mcp: snapshot(next.state.sessionId, "beta"),
+      };
       next.fastModeResult = { enabled: true, active: true };
       return next;
     };
@@ -368,15 +412,21 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     manager.subscribe(
       (event: AgentManagerEvent) => {
         if (event.type !== "agent_state" || event.agent.id !== agentId) return;
-        const mcp = event.agent.runtimeInfo?.extra?.mcp as { servers?: Array<{ name: string }> } | undefined;
-        seen.push({ fast: event.agent.effectiveOptions?.fast_mode, servers: (mcp?.servers ?? []).map((s) => s.name) });
+        const mcp = event.agent.runtimeInfo?.extra?.mcp as
+          | { servers?: Array<{ name: string }> }
+          | undefined;
+        seen.push({ fast: event.agent.effectiveOptions?.fast_mode, servers: serverNames(mcp) });
       },
       { replayState: false },
     );
     await manager.setAgentMode(agentId, "write");
-    await vi.waitFor(() => expect(seen.some((state) => state.fast === true)).toBe(true));
+    await vi.waitFor(() => expect(anyFast(seen)).toBe(true));
     // Never the new options beside the old runtime's MCP servers.
-    expect(seen.filter((state) => state.fast === true).every((state) => !state.servers.includes("alpha"))).toBe(true);
+    expect(
+      seen
+        .filter((state) => state.fast === true)
+        .every((state) => !state.servers.includes("alpha")),
+    ).toBe(true);
   });
 
   test("an idle abort settling after the next turn began leaves that turn's question and the runtime alone", async () => {
@@ -408,7 +458,7 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     await vi.waitFor(() => expect(session.prompts).toHaveLength(2));
     session.beginTurn();
     session.requestToolApproval({ id: "approval-2", tool: "bash", detail: "echo hi" });
-    await vi.waitFor(() => expect(manager.getPendingPermissions(agentId).map((p) => p.id)).toContain("approval-2"));
+    await vi.waitFor(() => expect(pendingIds(manager, agentId)).toContain("approval-2"));
     abort.release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(manager.getPendingPermissions(agentId).map((p) => p.id)).toContain("approval-2");

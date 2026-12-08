@@ -359,7 +359,10 @@ describe("PiCliRuntime", () => {
     expect(session.environment).toBe(environment);
     expect(environment).toBeDefined();
 
-    const failure = await state.then(() => undefined, (error: Error) => error);
+    const failure = await state.then(
+      () => undefined,
+      (error: Error) => error,
+    );
     expect(failure?.message).toMatch(/exited with code 1 and signal null$/);
     expect(failure?.message).not.toContain("boom");
   });

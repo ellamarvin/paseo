@@ -398,8 +398,10 @@ export class FakeOmpSession implements OmpRuntimeSession {
   }
 
   /** What OMP makes of a requested level (a clamp, an adaptive `auto`); by default the level itself. */
-  thinkingLevelResult: (level: OmpThinkingLevel) => { thinkingLevel: OmpThinkingLevel; configured?: OmpThinkingLevel } =
-    (level) => ({ thinkingLevel: level });
+  thinkingLevelResult: (level: OmpThinkingLevel) => {
+    thinkingLevel: OmpThinkingLevel;
+    configured?: OmpThinkingLevel;
+  } = (level) => ({ thinkingLevel: level });
 
   /** Frames OMP writes after the reply in the same stdout chunk: routed synchronously, before the caller resumes. */
   afterThinkingReply: Array<Record<string, unknown>> = [];
@@ -410,8 +412,13 @@ export class FakeOmpSession implements OmpRuntimeSession {
     // when something changed (a clamp to the level already running emits nothing).
     const result = this.thinkingLevelResult(level);
     const changed =
-      result.thinkingLevel !== this.state.thinkingLevel || result.configured !== this.state.configuredThinkingLevel;
-    this.state = { ...this.state, thinkingLevel: result.thinkingLevel, configuredThinkingLevel: result.configured };
+      result.thinkingLevel !== this.state.thinkingLevel ||
+      result.configured !== this.state.configuredThinkingLevel;
+    this.state = {
+      ...this.state,
+      thinkingLevel: result.thinkingLevel,
+      configuredThinkingLevel: result.configured,
+    };
     if (changed) this.emit({ type: "thinking_level_changed", ...result });
     onReply?.();
     for (const frame of this.afterThinkingReply.splice(0)) this.emit(frame as OmpRuntimeEvent);

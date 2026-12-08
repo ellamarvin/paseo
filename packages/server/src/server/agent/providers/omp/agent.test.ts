@@ -2667,9 +2667,18 @@ test("OMP catalog sessions skip startup work that agent sessions keep", async ()
 });
 
 describe("OMP MCP status is the live runtime's alone", () => {
-  const echo = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "test-utils", "echo-mcp-server.mjs");
+  const echo = path.join(
+    path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
+    "test-utils",
+    "echo-mcp-server.mjs",
+  );
   const bridged = { local: { type: "stdio" as const, command: process.execPath, args: [echo] } };
-  const report = (sessionId: string) => ({ sessionId, revision: 1, settled: true, servers: [{ name: "alpha", status: "connected" }] });
+  const report = (sessionId: string) => ({
+    sessionId,
+    revision: 1,
+    settled: true,
+    servers: [{ name: "alpha", status: "connected" }],
+  });
 
   test("a refresh answered after the runtime died emits no model change", async () => {
     const omp = new OmpHarness();
@@ -2691,9 +2700,15 @@ describe("OMP MCP status is the live runtime's alone", () => {
     const runtime = omp.runtime();
     runtime.emit({ type: "mcp_update", mcp: report(runtime.state.sessionId) });
     expect(omp.publishedMcp().at(-1)).toMatchObject({
-      servers: [{ name: "alpha", source: "omp" }, { name: "local", source: "paseo" }],
+      servers: [
+        { name: "alpha", source: "omp" },
+        { name: "local", source: "paseo" },
+      ],
     });
-    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", { isStreaming: true, isCompacting: false });
+    const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
+      isStreaming: true,
+      isCompacting: false,
+    });
     await scheduler.waitForWaits(1);
     runtime.abortError = new Error("SYNTHETIC abort failure");
     clock.advance(60);
@@ -2701,7 +2716,10 @@ describe("OMP MCP status is the live runtime's alone", () => {
     await expect(completion).rejects.toThrow(/provider idle/i);
     expect(omp.publishedMcp().at(-1)).toBeUndefined();
     // The dead runtime's bridge loses its server afterwards: still no MCP status.
-    const bridge = Reflect.get(Reflect.get(omp.requireSession(), "hostTools") as object, "bridge") as { close(): Promise<void> };
+    const bridge = Reflect.get(
+      Reflect.get(omp.requireSession(), "hostTools") as object,
+      "bridge",
+    ) as { close(): Promise<void> };
     await bridge.close();
     await waitForImmediate();
     runtime.emit({ type: "mcp_update", mcp: report(runtime.state.sessionId) });
@@ -2718,7 +2736,9 @@ describe("OMP MCP status is the live runtime's alone", () => {
     await omp.setMode("write");
     const after = omp.runtime().state.sessionId;
     expect(after).not.toBe(before);
-    const sinceReplace = omp.publishedMcp().slice(published) as Array<{ sessionId?: string } | undefined>;
+    const sinceReplace = omp.publishedMcp().slice(published) as Array<
+      { sessionId?: string } | undefined
+    >;
     expect(sinceReplace.length).toBeGreaterThan(0);
     expect(sinceReplace.every((mcp) => mcp?.sessionId === after)).toBe(true);
     await omp.close();

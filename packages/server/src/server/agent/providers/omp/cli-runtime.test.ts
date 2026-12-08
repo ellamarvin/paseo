@@ -636,7 +636,10 @@ describe("OMP CLI runtime", () => {
     child.stderr.write("startup exploded");
     child.emit("exit", 7, null);
 
-    const failure = await startup.then(() => undefined, (error: Error) => error);
+    const failure = await startup.then(
+      () => undefined,
+      (error: Error) => error,
+    );
     expect(failure?.message).toMatch(/exited with code 7 and signal null$/);
     expect(failure?.message).not.toContain("startup exploded");
   });
@@ -650,7 +653,10 @@ describe("OMP CLI runtime", () => {
 
     const failure = await createRuntime(child)
       .startSession({ cwd: "/workspace/project" })
-      .then(() => undefined, (error: Error) => error);
+      .then(
+        () => undefined,
+        (error: Error) => error,
+      );
     expect(failure?.message).toMatch(/exited with code 8 and signal null$/);
     expect(failure?.message).not.toContain("negotiation exploded");
   });

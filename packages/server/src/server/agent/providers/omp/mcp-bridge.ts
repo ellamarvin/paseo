@@ -150,6 +150,7 @@ export function connectFailure(error: unknown): "timeout" | "spawn" | "http" | "
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
   if (typeof code === "string" && /^E[A-Z]+$/.test(code)) return "spawn";
   if (typeof code === "number") return "http";
-  if (error instanceof Error && error.message.startsWith("MCP server did not connect within")) return "timeout";
+  if (error instanceof Error && error.message.startsWith("MCP server did not connect within"))
+    return "timeout";
   return "protocol";
 }

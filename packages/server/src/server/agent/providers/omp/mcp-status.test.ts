@@ -74,21 +74,34 @@ describe("OMP MCP status in runtime info", () => {
     await pending;
     const published = omp.publishedMcp();
     expect(published.at(-1)).toBeUndefined();
-    expect(published.some((mcp) => JSON.stringify(mcp ?? null).includes("another-session"))).toBe(false);
+    expect(published.some((mcp) => JSON.stringify(mcp ?? null).includes("another-session"))).toBe(
+      false,
+    );
   });
 
   test("a runtime known dead is heard only for its exit: its late frames and state replies change nothing", async () => {
     const omp = new OmpHarness();
     await omp.start();
     const runtime = omp.runtime();
-    const report = { sessionId: runtime.state.sessionId, revision: 9, settled: true, servers: [{ name: "alpha", status: "connected" }] };
-    runtime.state = { ...runtime.state, fastModeEnabled: !runtime.state.fastModeEnabled, mcp: report };
+    const report = {
+      sessionId: runtime.state.sessionId,
+      revision: 9,
+      settled: true,
+      servers: [{ name: "alpha", status: "connected" }],
+    };
+    runtime.state = {
+      ...runtime.state,
+      fastModeEnabled: !runtime.state.fastModeEnabled,
+      mcp: report,
+    };
     const pending = omp.mcpStatus(); // its state read is answered only after the runtime died
     runtime.emit({ type: "process_exit", error: "synthetic exit" });
     runtime.emit({ type: "mcp_update", mcp: report });
     await pending;
     expect(omp.optionsChanges()).toEqual([]);
-    expect(omp.publishedMcp().some((mcp) => JSON.stringify(mcp ?? null).includes("alpha"))).toBe(false);
+    expect(omp.publishedMcp().some((mcp) => JSON.stringify(mcp ?? null).includes("alpha"))).toBe(
+      false,
+    );
     await omp.close();
   });
 
@@ -109,7 +122,9 @@ describe("OMP MCP status in runtime info", () => {
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ server: "(unnamed)", transport: "stdio" });
     expect(JSON.stringify(records)).not.toMatch(/SYNTHETIC|example|user/);
-    expect(bridge.status()).toEqual([{ name: "https://user:SYNTHETIC-7f3a@example.invalid/mcp", status: "disconnected" }]);
+    expect(bridge.status()).toEqual([
+      { name: "https://user:SYNTHETIC-7f3a@example.invalid/mcp", status: "disconnected" },
+    ]);
     await bridge.close();
   });
 });

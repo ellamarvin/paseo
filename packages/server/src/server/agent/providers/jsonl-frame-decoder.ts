@@ -267,7 +267,9 @@ export class JsonlFrameDecoder {
       if (frame) this.receiver.frame(frame);
       else this.receiver.problem("invalid-chunk-payload");
     } catch (error) {
-      this.receiver.problem("invalid-chunk-payload", { error: error instanceof Error ? error.name : "unknown" });
+      this.receiver.problem("invalid-chunk-payload", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
     }
   }
 

@@ -134,7 +134,9 @@ export class JsonlRpcProcess {
       this.exited = true;
       const error =
         this.streamFailure ??
-        new Error(`${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}`);
+        new Error(
+          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}`,
+        );
       const exit = { code, signal, error, stopTimedOut: this.stopTimedOut };
       for (const subscriber of this.exitSubscribers) {
         subscriber(exit);

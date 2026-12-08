@@ -70,7 +70,10 @@ test("connecting fails when an HTTP MCP server never answers the end of the hand
 }, 20_000);
 
 test("an expired HTTP session is lost at once and recovers only when its renewal succeeds", async () => {
-  const options: { token: string; marker: string; refuseNewSessions?: boolean } = { token: "token", marker: "MARKER" };
+  const options: { token: string; marker: string; refuseNewSessions?: boolean } = {
+    token: "token",
+    marker: "MARKER",
+  };
   const server = await HttpMcpFixture.start(options);
   try {
     const connection = await connectMcpServer({
@@ -101,7 +104,11 @@ test("an expired HTTP session is lost at once and recovers only when its renewal
 });
 
 test("a renewed session that expires on its one retry is lost, and the call is not retried again", async () => {
-  const server = await HttpMcpFixture.start({ token: "token", marker: "MARKER", expireOnToolCall: true });
+  const server = await HttpMcpFixture.start({
+    token: "token",
+    marker: "MARKER",
+    expireOnToolCall: true,
+  });
   try {
     const connection = await connectMcpServer({
       config: { type: "http", url: server.url, headers: { Authorization: "Bearer token" } },

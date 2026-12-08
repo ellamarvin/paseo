@@ -643,7 +643,9 @@ export class OmpHarness {
 
   /** Every `runtime_info_changed` the session published, oldest first. */
   publishedMcp(): unknown[] {
-    return this.events.flatMap((event) => (event.type === "runtime_info_changed" ? [event.runtimeInfo.extra?.mcp] : []));
+    return this.events.flatMap((event) =>
+      event.type === "runtime_info_changed" ? [event.runtimeInfo.extra?.mcp] : [],
+    );
   }
 
   runtime() {

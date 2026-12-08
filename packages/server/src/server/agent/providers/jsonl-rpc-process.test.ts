@@ -204,11 +204,17 @@ describe("JsonlRpcProcess", () => {
     transport.onMessage((message) => seen.push(String(message.text)));
 
     try {
-      const { id, promise } = transport.startRequest({ type: "set_thinking_level" }, undefined, () => seen.push("reply"));
+      const { id, promise } = transport.startRequest(
+        { type: "set_thinking_level" },
+        undefined,
+        () => seen.push("reply"),
+      );
       const echo = { type: "notice", text: "echo" };
       const reply = { id, type: "response", command: "set_thinking_level", success: true };
       const later = { type: "notice", text: "later" };
-      child.stdout.write([echo, reply, later].map((frame) => `${JSON.stringify(frame)}\n`).join(""));
+      child.stdout.write(
+        [echo, reply, later].map((frame) => `${JSON.stringify(frame)}\n`).join(""),
+      );
       await promise;
       expect(seen).toEqual(["echo", "reply", "later"]);
     } finally {
