@@ -7158,6 +7158,11 @@ export class AgentManager {
         flags.shouldDispatchEvent = false;
         this.emitState(agent);
         return undefined;
+      case "runtime_info_changed":
+        agent.runtimeInfo = event.runtimeInfo;
+        flags.shouldDispatchEvent = false;
+        this.emitState(agent);
+        return undefined;
       case "thinking_option_changed":
         this.onStreamThinkingOptionChanged({ agent, event, flags });
         return undefined;

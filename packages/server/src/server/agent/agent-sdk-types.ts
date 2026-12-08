@@ -463,6 +463,8 @@ export type AgentStreamEvent =
       availableModes: AgentMode[];
     }
   | { type: "model_changed"; provider: AgentProvider; runtimeInfo: AgentRuntimeInfo }
+  /** Live runtime info changed on the provider's own (e.g. OMP's MCP status in `extra.mcp`). */
+  | { type: "runtime_info_changed"; provider: AgentProvider; runtimeInfo: AgentRuntimeInfo }
   | {
       type: "thinking_option_changed";
       provider: AgentProvider;

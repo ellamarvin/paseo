@@ -101,11 +101,13 @@ import type {
   OmpAgentSessionEvent,
   OmpAgentMessage,
   OmpImageContent,
+  OmpMcpSnapshot,
   OmpModel,
   OmpRuntimeEvent,
   OmpSessionState,
   OmpThinkingLevel,
 } from "./rpc-types.js";
+import { OmpMcpSnapshotSchema } from "./rpc-types.js";
 import {
   parseToolArgs,
   withOmpToolIntent,
@@ -776,6 +778,8 @@ export class OmpAgentSession implements AgentSession {
   private readonly extensionUiWaiters = new Set<() => void>();
   private readonly emittedUserMessageIds = new Set<string>();
 
+  /** OMP's MCP status of the session in `state.sessionId` only; null while unknown (never reported, or another session's). */
+  private mcpStatus: OmpMcpSnapshot | null = null;
   private backgroundWorkItems: AgentBackgroundWorkInput[] | null = null;
   private readonly backgroundWorkWaiters = new Set<() => void>();
   private backgroundJobKillsInFlight = 0;
@@ -1129,7 +1133,35 @@ export class OmpAgentSession implements AgentSession {
         this.state.thinkingLevel,
       ),
       modeId: this.currentModeId,
+      // Live only: bound to this session id, never persisted (toStoredAgentRecord drops it).
+      ...(this.mcpStatus ? { extra: { mcp: this.mcpStatus } } : {}),
     };
+  }
+
+  /**
+   * Take an MCP snapshot OMP reported (`get_state.mcp` or `mcp_update`) when it describes the
+   * current session and is not older than the one held. Returns whether what is held changed.
+   */
+  private acceptMcpStatus(raw: unknown): boolean {
+    const parsed = OmpMcpSnapshotSchema.safeParse(raw);
+    const current = this.mcpStatus?.sessionId === this.state.sessionId ? this.mcpStatus : null;
+    let next = current;
+    if (parsed.success && parsed.data.sessionId === this.state.sessionId) {
+      if (!current || parsed.data.revision >= current.revision) next = parsed.data;
+    } else if (raw !== undefined && !parsed.success) {
+      this.logger.debug("Dropped malformed OMP MCP status");
+    }
+    if (JSON.stringify(next) === JSON.stringify(this.mcpStatus)) return false;
+    this.mcpStatus = next;
+    return true;
+  }
+
+  private publishRuntimeInfo(): void {
+    this.emit({
+      type: "runtime_info_changed",
+      provider: this.provider,
+      runtimeInfo: this.runtimeInfoFromState(),
+    });
   }
 
   async getAvailableModes(): Promise<AgentMode[]> {
@@ -1174,6 +1206,11 @@ export class OmpAgentSession implements AgentSession {
         this.runtimeSession = next;
         this.hostTools = restarted.hostTools;
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
+        // A new OMP process numbers its MCP snapshots from 1 again; the old one's is over.
+        if (this.mcpStatus) {
+          this.mcpStatus = null;
+          this.publishRuntimeInfo();
+        }
         this.installState(state);
         this.currentModeId = modeId;
         this.config.modeId = modeId;
@@ -1410,6 +1447,7 @@ export class OmpAgentSession implements AgentSession {
   private clearOmpSessionState(): void {
     this.subagentIndex.clear(this.runtimeSession);
     this.clearOmpTurnState();
+    this.mcpStatus = null;
   }
 
   private clearOmpTurnState(): void {
@@ -1998,6 +2036,19 @@ export class OmpAgentSession implements AgentSession {
       }
       return true;
     }
+    if (event.type === "mcp_update") {
+      const mcp = "mcp" in event ? event.mcp : undefined;
+      const sessionId = OmpMcpSnapshotSchema.safeParse(mcp).data?.sessionId;
+      if (sessionId && sessionId !== this.state.sessionId) {
+        // Another session than the one held: read OMP's state again, which binds both.
+        void this.refreshState()
+          .then(() => this.publishRuntimeInfo())
+          .catch((error: unknown) => this.logger.debug({ err: error }, "OMP state unavailable for MCP status"));
+      } else if (this.acceptMcpStatus(mcp)) {
+        this.publishRuntimeInfo();
+      }
+      return true;
+    }
     const mappedEvent = mapOmpRuntimeEventToTimelineItem(event);
     if (!mappedEvent.handled) {
       return false;
@@ -2105,6 +2156,11 @@ export class OmpAgentSession implements AgentSession {
     void this.hostTools?.close();
     this.usagePoller.stopTurn();
     this.clearBackgroundWork();
+    // No process, no connections: whatever OMP last reported is unknown now.
+    if (this.mcpStatus) {
+      this.mcpStatus = null;
+      this.publishRuntimeInfo();
+    }
     if (!this.activeTurnId) {
       this.flushActiveAssistantContent(undefined);
       this.activeAssistantMessageId = null;
@@ -2610,6 +2666,8 @@ export class OmpAgentSession implements AgentSession {
         patch: { fast_mode: this.state.fastModeEnabled },
       });
     }
+    // A snapshot of another session is dropped here even when this state carries none.
+    if (this.acceptMcpStatus(state.mcp)) this.publishRuntimeInfo();
   }
 
   private async refreshAfterTurn(finalUsage: Promise<void>): Promise<void> {

@@ -147,6 +147,43 @@ const OmpContextUsageSchema = z
   })
   .passthrough();
 
+/** A server name that can be shown as is: never a URL, path, command or anything with spaces. */
+const SAFE_MCP_SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * OMP's read-only MCP connection status of one session (`get_state.mcp`, `mcp_update`). Only these
+ * fields cross: names and enumerated states, never an endpoint, tool or error detail; anything else
+ * OMP may add is stripped here. A server whose name is not plainly safe is dropped and counted in
+ * `omitted`; an unknown status, or a list past the bound, fails the whole snapshot (unknown).
+ */
+export const OmpMcpSnapshotSchema = z
+  .object({
+    sessionId: z.string().min(1).max(200),
+    revision: z.number().int().nonnegative(),
+    settled: z.boolean(),
+    servers: z
+      .array(
+        z.object({
+          name: z.string(),
+          status: z.enum(["connected", "connecting", "disconnected"]),
+        }),
+      )
+      .max(64),
+    omitted: z.number().int().nonnegative().optional(),
+  })
+  .transform((snapshot) => {
+    const servers = snapshot.servers.filter((server) => SAFE_MCP_SERVER_NAME.test(server.name));
+    const omitted = (snapshot.omitted ?? 0) + snapshot.servers.length - servers.length;
+    return {
+      sessionId: snapshot.sessionId,
+      revision: snapshot.revision,
+      settled: snapshot.settled,
+      servers,
+      ...(omitted > 0 ? { omitted } : {}),
+    };
+  });
+export type OmpMcpSnapshot = z.output<typeof OmpMcpSnapshotSchema>;
+
 export const OmpSessionStateSchema = z
   .object({
     model: OmpModelSchema.nullable().optional(),
@@ -165,6 +202,8 @@ export const OmpSessionStateSchema = z
     queuedMessageCount: z.number().int().nonnegative(),
     contextUsage: OmpContextUsageSchema.optional(),
     todoPhases: z.unknown().optional(),
+    // Validated where it is used (OmpMcpSnapshotSchema): a malformed snapshot must never fail the state.
+    mcp: z.unknown().optional(),
   })
   .passthrough();
 
@@ -586,6 +625,7 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
   OmpAutoCompactionStartEventSchema,
   OmpAutoCompactionEndEventSchema,
   OmpAvailableCommandsUpdateEventSchema,
+  z.object({ type: z.literal("mcp_update"), mcp: z.unknown() }).passthrough(),
   OmpRpcHostToolCallRequestSchema,
   OmpRpcHostToolCancelRequestSchema,
   OmpRpcHostToolUpdateSchema,

@@ -82,7 +82,8 @@ export function toStoredAgentRecord(
   const createdAt = options?.createdAt ?? agent.createdAt.toISOString();
   const config = buildSerializableConfig(agent.config);
   const persistence = sanitizePersistenceHandle(agent.persistence);
-  const runtimeInfo = sanitizeRuntimeInfo(agent.runtimeInfo);
+  // Live status (OMP's MCP connections) describes a running session only: a stored record never keeps it.
+  const runtimeInfo = withoutLiveStatus(sanitizeRuntimeInfo(agent.runtimeInfo));
 
   return {
     id: agent.id,
@@ -114,6 +115,13 @@ export function toStoredAgentRecord(
     ...(agent.background ? { background: true } : {}),
     owner: agent.owner,
   } satisfies StoredAgentRecord;
+}
+
+function withoutLiveStatus(runtimeInfo: AgentRuntimeInfo | undefined): AgentRuntimeInfo | undefined {
+  if (!runtimeInfo?.extra || !("mcp" in runtimeInfo.extra)) return runtimeInfo;
+  const { mcp: _live, ...extra } = runtimeInfo.extra;
+  const { extra: _extra, ...rest } = runtimeInfo;
+  return Object.keys(extra).length > 0 ? { ...rest, extra } : rest;
 }
 
 /** Account discovery depends on the harness session and its model, so the key follows both. */
