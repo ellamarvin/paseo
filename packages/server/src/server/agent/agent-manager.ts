@@ -3867,6 +3867,7 @@ export class AgentManager {
               ? thinkingOptionId
               : null;
 
+          const epoch = this.liveRuntimeEpoch(agent);
           let notice: AgentProviderNotice | null = null;
           if (agent.session.setThinkingOption) {
             notice = (await agent.session.setThinkingOption(normalizedThinkingOptionId)) ?? null;
@@ -3878,6 +3879,9 @@ export class AgentManager {
           if (runtimeInfo.thinkingOptionId !== undefined) {
             effectiveThinkingOptionId = runtimeInfo.thinkingOptionId;
           }
+          // Through the final read: the runtime that applied it must still be the one running.
+          this.assertSameRuntime(agent, epoch);
+          agent.session.thinkingOptionCommitted?.(effectiveThinkingOptionId);
 
           agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
           if (agent.runtimeInfo) {

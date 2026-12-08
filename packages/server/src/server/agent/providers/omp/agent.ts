@@ -224,6 +224,8 @@ interface OmpAgentSessionOptions {
   restartRuntime: (
     sessionFile: string | null,
     modeId: string,
+    /** The Fast the daemon last accepted, to restore before the replacement publishes or runs anything. */
+    fastMode: boolean | undefined,
   ) => Promise<{
     runtimeSession: OmpRuntimeSession;
     hostTools?: OmpHostToolRouter;
@@ -809,6 +811,8 @@ export class OmpAgentSession implements AgentSession {
     this.config = options.config;
     this.state = options.initialState;
     this.openOptionsPatch = this.fastModeDifference(options.config.providerOptions?.fast_mode);
+    // Accepted at open: what the runtime reported (the open patch tells the daemon so), whether or not an option was set.
+    if (typeof this.state.fastModeEnabled === "boolean") this.acceptedFastMode = this.state.fastModeEnabled;
     // A replacement runtime starts from the Fast this one opened with, not the one it was asked for.
     if (typeof this.openOptionsPatch.fast_mode === "boolean")
       this.rememberFastMode(this.openOptionsPatch.fast_mode);
@@ -863,6 +867,12 @@ export class OmpAgentSession implements AgentSession {
   private runtimeSession: OmpRuntimeSession;
   private hostTools?: OmpHostToolRouter;
   private readonly restartRuntime: OmpAgentSessionOptions["restartRuntime"];
+  /**
+   * The Fast the daemon last accepted: what the session opened with (an unset option included, as the runtime reported
+   * it), then each recorded change. OMP may keep a refused acknowledgement in its own session state, so a replacement
+   * resuming it is set back to this, not trusted.
+   */
+  private acceptedFastMode: boolean | undefined;
   private readonly config: AgentSessionConfig;
   private readonly logger: Logger;
 
@@ -921,9 +931,16 @@ export class OmpAgentSession implements AgentSession {
     if ("fast_mode" in options && typeof this.state.fastModeEnabled === "boolean") this.rememberFastMode(this.state.fastModeEnabled);
   }
 
+  /** The daemon recorded this thinking level: a replacement runtime launches with it (`setThinkingOption` never writes it). */
+  thinkingOptionCommitted(thinkingOptionId: string | null): void {
+    const thinkingLevel = normalizeOmpThinkingOption(thinkingOptionId);
+    if (thinkingLevel) this.config.thinkingOptionId = thinkingLevel;
+  }
+
   /** A replacement runtime starts from the Fast the session has recorded, not the one it opened with. */
   private rememberFastMode(enabled: boolean): void {
     this.config.providerOptions = { ...this.config.providerOptions, fast_mode: enabled };
+    this.acceptedFastMode = enabled;
   }
 
   /** The option patch when the runtime's fast mode is not what `given` stands for; unset is off. */
@@ -1263,6 +1280,7 @@ export class OmpAgentSession implements AgentSession {
       const restarted = await this.restartRuntime(
         this.config.internal ? null : (this.state.sessionFile ?? null),
         modeId,
+        this.acceptedFastMode,
       );
       const next = restarted.runtimeSession;
       try {
@@ -1282,6 +1300,10 @@ export class OmpAgentSession implements AgentSession {
         this.watchBridge(restarted.hostTools);
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
         this.mcpStatus = null;
+        // The replacement launched with the recorded level: a level the dead runtime acknowledged but the daemon refused
+        // must not stand in for it in the runtime info.
+        this.lastKnownThinkingOptionId =
+          normalizeOmpThinkingOption(this.config.thinkingOptionId) ?? state.thinkingLevel ?? null;
         this.runtimeDead = false;
         this.currentModeId = modeId;
         this.config.modeId = modeId;
@@ -1652,7 +1674,8 @@ export class OmpAgentSession implements AgentSession {
     await runtime.setThinkingLevel(thinkingLevel);
     if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the thinking level was being set");
     this.lastKnownThinkingOptionId = thinkingLevel;
-    this.config.thinkingOptionId = thinkingLevel;
+    // The restart config is not written here: the daemon records the level only once its final read finds this runtime
+    // still running (`thinkingOptionCommitted`).
     this.state = {
       ...this.state,
       thinkingLevel,
@@ -2833,12 +2856,12 @@ export class OmpAgentClient implements AgentClient {
     }
   }
 
+  /** Sets the runtime's Fast to `value` when it is a boolean, the current model has Fast, and the runtime differs. */
   private async restoreFastMode(
     runtimeSession: OmpRuntimeSession,
-    config: AgentSessionConfig,
+    value: unknown,
     state: OmpSessionState,
   ): Promise<OmpSessionState> {
-    const value = config.providerOptions?.fast_mode;
     if (typeof value !== "boolean" || !hasOmpFastMode(state) || value === state.fastModeEnabled)
       return state;
     const result = await runtimeSession.setFastMode(value);
@@ -2879,7 +2902,7 @@ export class OmpAgentClient implements AgentClient {
       );
       const initialState = await this.restoreFastMode(
         runtimeSession,
-        config,
+        config.providerOptions?.fast_mode,
         await runtimeSession.getState(),
       );
       return new OmpAgentSession({
@@ -2953,7 +2976,7 @@ export class OmpAgentClient implements AgentClient {
         ...resumeConfig.config,
         model: modelToId(resumedState.model) ?? resumeConfig.config.model,
       };
-      const initialState = await this.restoreFastMode(runtimeSession, config, resumedState);
+      const initialState = await this.restoreFastMode(runtimeSession, config.providerOptions?.fast_mode, resumedState);
       return new OmpAgentSession({
         runtimeSession,
         hostTools,
@@ -3010,7 +3033,7 @@ export class OmpAgentClient implements AgentClient {
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
   ): OmpAgentSessionOptions["restartRuntime"] {
-    return async (sessionFile, modeId) => {
+    return async (sessionFile, modeId, fastMode) => {
       const launchMode = this.resolveLaunchMode(modeId, config.providerOptions);
       const next = await this.resolveRuntime(config.providerOptions).startSession({
         ...startInput,
@@ -3029,7 +3052,7 @@ export class OmpAgentClient implements AgentClient {
           startInput,
         );
         const state = await next.getState();
-        await this.restoreFastMode(next, config, state);
+        await this.restoreFastMode(next, fastMode, state);
         const canStopBackgroundJobs = await supportsOmpBackgroundJobKill(next, this.logger);
         return { runtimeSession: next, hostTools, canStopBackgroundJobs };
       } catch (error) {

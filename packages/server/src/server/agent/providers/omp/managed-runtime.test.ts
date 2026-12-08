@@ -96,12 +96,18 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     held.release();
     await expect(applying).rejects.toThrow(/runtime changed/);
     expect(manager.getAgent(agentId)?.effectiveOptions?.fast_mode).not.toBe(true);
-    // The replacement runtime restores what was recorded (nothing), never the refused acknowledgement.
+    // OMP kept the refused acknowledgement in its own session state: the replacement resumes with Fast on.
+    runtime.queueSessionSetup((next) => {
+      next.state = { ...next.state, fastModeEnabled: true, fastModeActive: true };
+    });
     await manager.setAgentMode(agentId, "write");
     const replacement = runtime.latestSession();
     expect(replacement).not.toBe(session);
-    expect(replacement.setFastModeRequests).toEqual([]);
+    // Set back to what the session opened with (off, no option ever set) before it published or ran anything.
+    expect(replacement.setFastModeRequests).toEqual([false]);
+    expect(replacement.prompts).toEqual([]);
     expect(replacement.state.fastModeEnabled).toBe(false);
+    expect(manager.getAgent(agentId)?.effectiveOptions?.fast_mode).not.toBe(true);
   });
 
   test("a Fast change the daemon recorded is what a replacement runtime restores", async () => {
@@ -123,7 +129,36 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     // Fast off is what the cached state says already: the provider would answer without asking any runtime.
     await expect(manager.setAgentOptions(agentId, { fast_mode: false })).rejects.toThrow(/not running/);
     await expect(manager.setAgentModel(agentId, "synthetic/late")).rejects.toThrow(/not running/);
+    await expect(manager.setAgentThinkingOption(agentId, "high")).rejects.toThrow(/not running/);
     expect(session.setFastModeRequests).toEqual([]);
+    expect(session.setThinkingLevelRequests).toEqual([]);
+  });
+
+  test("a thinking level the live runtime acknowledged is refused when that runtime exits during the final read, and the next runtime never launches with it", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    const before = manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId;
+    expect(before).not.toBe("high");
+    const held = holdFirst(session, "getState", () => ({ ...session.state }));
+    const setting = manager.setAgentThinkingOption(agentId, "high");
+    await held.called;
+    expect(session.setThinkingLevelRequests).toEqual(["high"]);
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    held.release();
+    await expect(setting).rejects.toThrow(/runtime changed/);
+    expect(manager.getAgent(agentId)?.config.thinkingOptionId).not.toBe("high");
+
+    await manager.setAgentMode(agentId, "write");
+    expect(runtime.latestSession()).not.toBe(session);
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).not.toBe("high");
+    expect(manager.getAgent(agentId)?.runtimeInfo?.thinkingOptionId).toBe(before);
+  });
+
+  test("a thinking level the daemon recorded is what the next runtime launches with", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    await manager.setAgentThinkingOption(agentId, "high");
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    await manager.setAgentMode(agentId, "write");
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("high");
   });
 
   test("a Fast change answered after the runtime died rejects and records no option", async () => {
@@ -173,8 +208,9 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     const start = runtime.startSession.bind(runtime);
     runtime.startSession = async (input) => {
       const next = await start(input);
-      // The new process runs Fast and reports its own MCP servers.
+      // The new process runs Fast, cannot turn it off when the accepted value is restored, and reports its own MCP servers.
       next.state = { ...next.state, fastModeEnabled: true, fastModeActive: true, mcp: snapshot(next.state.sessionId, "beta") };
+      next.fastModeResult = { enabled: true, active: true };
       return next;
     };
     const seen: Array<{ fast: unknown; servers: string[] }> = [];

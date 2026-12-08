@@ -923,6 +923,8 @@ export interface AgentSession {
    * then refused.
    */
   optionsCommitted?(options: ProviderOptions): void;
+  /** The daemon recorded this thinking option, the same way as `optionsCommitted`; a refused one is never reported here. */
+  thinkingOptionCommitted?(thinkingOptionId: string | null): void;
   /**
    * Rewinds the provider conversation to before the prompt `messageId`. Resolves with what the
    * provider actually removed; `void` means exactly the target and everything after it. Rejects

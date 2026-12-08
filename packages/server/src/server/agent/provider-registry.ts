@@ -514,6 +514,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     applyOptions: inner.applyOptions?.bind(inner),
     runtimeEpoch: inner.runtimeEpoch?.bind(inner),
     optionsCommitted: inner.optionsCommitted?.bind(inner),
+    thinkingOptionCommitted: inner.thinkingOptionCommitted?.bind(inner),
     revertConversation: inner.revertConversation?.bind(inner),
     revertFiles: inner.revertFiles?.bind(inner),
     revertBoth: inner.revertBoth?.bind(inner),
