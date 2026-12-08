@@ -85,7 +85,7 @@ function holdFirst<K extends "setFastMode" | "setModel" | "abort" | "getState">(
 
 describe("a managed OMP agent records only what the live runtime settled", () => {
   test("a Fast change the live runtime acknowledged records nothing when that runtime exits during the manager's final read", async () => {
-    const { manager, agentId, session } = await managed();
+    const { runtime, manager, agentId, session } = await managed();
     session.fastModeResult = { enabled: true, active: true };
     // The provider's own answer comes from the live runtime; the read the manager makes before committing is held.
     const held = holdFirst(session, "getState", () => ({ ...session.state }));
@@ -96,6 +96,34 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     held.release();
     await expect(applying).rejects.toThrow(/runtime changed/);
     expect(manager.getAgent(agentId)?.effectiveOptions?.fast_mode).not.toBe(true);
+    // The replacement runtime restores what was recorded (nothing), never the refused acknowledgement.
+    await manager.setAgentMode(agentId, "write");
+    const replacement = runtime.latestSession();
+    expect(replacement).not.toBe(session);
+    expect(replacement.setFastModeRequests).toEqual([]);
+    expect(replacement.state.fastModeEnabled).toBe(false);
+  });
+
+  test("a Fast change the daemon recorded is what a replacement runtime restores", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    session.fastModeResult = { enabled: true, active: true };
+    await manager.setAgentOptions(agentId, { fast_mode: true });
+    expect(manager.getAgent(agentId)?.effectiveOptions?.fast_mode).toBe(true);
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    await manager.setAgentMode(agentId, "write");
+    const replacement = runtime.latestSession();
+    expect(replacement).not.toBe(session);
+    expect(replacement.setFastModeRequests).toEqual([true]);
+  });
+
+  test("a setting that would change nothing is refused while the runtime is known dead, not reported as applied", async () => {
+    const { manager, agentId, session } = await managed();
+    expect(session.state.fastModeEnabled).toBe(false);
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    // Fast off is what the cached state says already: the provider would answer without asking any runtime.
+    await expect(manager.setAgentOptions(agentId, { fast_mode: false })).rejects.toThrow(/not running/);
+    await expect(manager.setAgentModel(agentId, "synthetic/late")).rejects.toThrow(/not running/);
+    expect(session.setFastModeRequests).toEqual([]);
   });
 
   test("a Fast change answered after the runtime died rejects and records no option", async () => {

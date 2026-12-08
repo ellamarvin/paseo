@@ -912,11 +912,17 @@ export interface AgentSession {
   applyOptions?(options: ProviderOptions): Promise<Record<string, unknown> | void>;
   /**
    * For providers whose session can lose or replace the process that answers it: a value that changes whenever that
-   * happens (or `-1` while none is alive). The daemon reads it before a settings change and again at the moment it
-   * would record the result; a difference means the runtime that applied the settings is gone, and nothing is recorded.
-   * Providers without it keep today's semantics.
+   * happens, or `-1` while none is alive. The daemon refuses a settings change while it is `-1`, reads it before the
+   * change and again at the moment it would record the result; a difference (or `-1` then) means the runtime that
+   * applied the settings is gone, and nothing is recorded. Providers without it keep today's semantics.
    */
   runtimeEpoch?(): number;
+  /**
+   * The daemon recorded these options (after `applyOptions` and its own checks) as what the session runs with. A provider
+   * that restarts its process restores options from what was recorded here, never from an acknowledgement the daemon
+   * then refused.
+   */
+  optionsCommitted?(options: ProviderOptions): void;
   /**
    * Rewinds the provider conversation to before the prompt `messageId`. Resolves with what the
    * provider actually removed; `void` means exactly the target and everything after it. Rejects

@@ -908,13 +908,20 @@ export class OmpAgentSession implements AgentSession {
         fastModeActive: result.active,
       };
     }
-    if (typeof this.state.fastModeEnabled === "boolean") {
-      this.rememberFastMode(this.state.fastModeEnabled);
-    }
+    // The restart config is not written here: the daemon may still refuse this acknowledgement (its runtime can die before
+    // the daemon records it). It follows only what the daemon recorded (`optionsCommitted`).
     return this.fastModeDifference(requested);
   }
 
-  /** A replacement runtime starts from the Fast the session has now, not the one it opened with. */
+  /**
+   * The daemon recorded these options, checked against the live runtime: a replacement runtime restores the Fast that runtime
+   * has (what was asked, or what it kept when it could not change).
+   */
+  optionsCommitted(options: ProviderOptions): void {
+    if ("fast_mode" in options && typeof this.state.fastModeEnabled === "boolean") this.rememberFastMode(this.state.fastModeEnabled);
+  }
+
+  /** A replacement runtime starts from the Fast the session has recorded, not the one it opened with. */
   private rememberFastMode(enabled: boolean): void {
     this.config.providerOptions = { ...this.config.providerOptions, fast_mode: enabled };
   }

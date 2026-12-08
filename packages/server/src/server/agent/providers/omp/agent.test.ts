@@ -1131,12 +1131,13 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
-  test("a replacement runtime starts with the Fast the session has now, not the one it opened with", async () => {
+  test("a replacement runtime starts with the Fast the daemon recorded, not the one it opened with", async () => {
     const omp = new OmpHarness();
     await omp.start({ modeId: "full", providerOptions: { fast_mode: true } });
     const session = omp.requireSession();
     omp.runtime().fastModeResult = { enabled: false, active: false };
     await session.applyOptions?.({ fast_mode: false });
+    session.optionsCommitted?.({ fast_mode: false }); // what the daemon does once it recorded the change
 
     await omp.setMode("ask");
 

@@ -3830,7 +3830,7 @@ export class AgentManager {
           const normalizedModelId =
             typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
 
-          const epoch = agent.session.runtimeEpoch?.();
+          const epoch = this.liveRuntimeEpoch(agent);
           const selection = await agent.session.setModel?.(normalizedModelId);
           await this.drainSessionEvents(agentId);
           this.assertSameRuntime(agent, epoch);
@@ -3934,7 +3934,7 @@ export class AgentManager {
               Object.keys(patch).map((key) => [key, resolved[key] ?? null]),
             );
             const modelBefore = agent.runtimeInfo?.model;
-            const epoch = agent.session.runtimeEpoch?.();
+            const epoch = this.liveRuntimeEpoch(agent);
             ended = (await agent.session.applyOptions(sent)) ?? {};
             // Changes the provider made on its own while applying are older than its final answer.
             await this.drainSessionEvents(agentId);
@@ -3950,6 +3950,8 @@ export class AgentManager {
           }
           this.storeOptionsPatch({ agent, patch: { ...patch, ...ended } });
           this.updateEffectiveOptions({ agent, sent, reported: ended });
+          // Recorded: only now may the provider restart its process with these options.
+          if (Object.keys(sent).length > 0) agent.session.optionsCommitted?.({ ...sent, ...ended });
           this.touchUpdatedAt(agent);
           this.emitState(agent);
         },
@@ -3963,9 +3965,17 @@ export class AgentManager {
    * died or was replaced before the commit, nothing is recorded. Providers without an epoch always pass.
    */
   private assertSameRuntime(agent: ActiveManagedAgent, epoch: number | undefined): void {
-    if (agent.session.runtimeEpoch?.() !== epoch) {
+    const now = agent.session.runtimeEpoch?.();
+    if (now !== epoch || now === -1) {
       throw new Error("The agent's runtime changed while its settings were being applied");
     }
+  }
+
+  /** The live runtime's epoch before a settings change; a session known to have none alive refuses it outright. */
+  private liveRuntimeEpoch(agent: ActiveManagedAgent): number | undefined {
+    const epoch = agent.session.runtimeEpoch?.();
+    if (epoch === -1) throw new Error("The agent's runtime is not running; its settings cannot change now");
+    return epoch;
   }
 
   /** The config as the opened session left it: its own difference from the options it was given. */
