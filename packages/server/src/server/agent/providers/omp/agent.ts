@@ -765,6 +765,15 @@ export class OmpAgentSession implements AgentSession {
   private pendingNoTurnCompletionAbort: AbortController | null = null;
   private lastKnownThinkingOptionId: string | null;
   /**
+   * The thinking RPC this session has out, on the runtime it went to. OMP applies the level and emits
+   * `thinking_level_changed` before it answers: that echo is the request's observed result (`observed`, the selection
+   * and the level OMP runs), not a change of OMP's own, so it neither records nor reports anything.
+   */
+  private thinkingRequest: {
+    runtime: OmpRuntimeSession;
+    observed?: { selection: OmpThinkingLevel; level: OmpThinkingLevel | undefined };
+  } | null = null;
+  /**
    * The thinking selection the daemon last accepted: as opened (the configured selection OMP reported when no option was
    * set, an adaptive `auto` included), then each recorded change.
    */
@@ -1690,14 +1699,21 @@ export class OmpAgentSession implements AgentSession {
     const thinkingLevel =
       normalizeOmpThinkingOption(thinkingOptionId) ?? DEFAULT_OMP_THINKING_LEVEL;
     const runtime = this.runtimeSession;
-    await runtime.setThinkingLevel(thinkingLevel);
+    const request: NonNullable<typeof this.thinkingRequest> = { runtime };
+    this.thinkingRequest = request;
+    try {
+      await runtime.setThinkingLevel(thinkingLevel);
+    } finally {
+      if (this.thinkingRequest === request) this.thinkingRequest = null;
+    }
     if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the thinking level was being set");
-    this.lastKnownThinkingOptionId = thinkingLevel;
+    // What the live runtime made of it (a clamped level, a configured `auto`), else what was asked.
+    this.lastKnownThinkingOptionId = request.observed?.selection ?? thinkingLevel;
     // The restart config is not written here: the daemon records the level only once its final read finds this runtime
     // still running (`thinkingOptionCommitted`).
     this.state = {
       ...this.state,
-      thinkingLevel,
+      thinkingLevel: request.observed?.level ?? request.observed?.selection ?? thinkingLevel,
     };
   }
 
@@ -2078,7 +2094,14 @@ export class OmpAgentSession implements AgentSession {
       return false;
     }
     const thinkingLevel = normalizeOmpThinkingOption(event.configured ?? event.thinkingLevel);
-    if (!thinkingLevel || thinkingLevel === this.lastKnownThinkingOptionId) {
+    if (!thinkingLevel) return true;
+    // The echo of this session's own thinking RPC: its result, kept for the request (setThinkingOption).
+    const request = this.thinkingRequest;
+    if (request && request.runtime === this.runtimeSession) {
+      request.observed = { selection: thinkingLevel, level: normalizeOmpThinkingOption(event.thinkingLevel) ?? undefined };
+      return true;
+    }
+    if (thinkingLevel === this.lastKnownThinkingOptionId) {
       return true;
     }
     this.lastKnownThinkingOptionId = thinkingLevel;

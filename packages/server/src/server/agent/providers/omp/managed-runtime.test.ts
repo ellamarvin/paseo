@@ -169,6 +169,10 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     const setting = manager.setAgentThinkingOption(agentId, "high");
     await held.called;
     expect(session.setThinkingLevelRequests).toEqual(["high"]);
+    // OMP applied the level and emitted its change before acknowledging: that echo is the request's result, not a change
+    // the daemon records before its final read.
+    expect(session.state.thinkingLevel).toBe("high");
+    expect(manager.getAgent(agentId)?.config.thinkingOptionId).not.toBe("high");
     session.emit({ type: "process_exit", error: "synthetic exit" });
     held.release();
     await expect(setting).rejects.toThrow(/runtime changed/);
@@ -196,12 +200,38 @@ describe("a managed OMP agent records only what the live runtime settled", () =>
     expect(runtime.latestSession().state.configuredThinkingLevel).toBe("auto");
   });
 
-  test("a thinking level the daemon recorded is what the next runtime launches with", async () => {
+  test("a thinking level the daemon recorded, as the live runtime clamped it, is what the next runtime runs", async () => {
     const { runtime, manager, agentId, session } = await managed();
-    await manager.setAgentThinkingOption(agentId, "high");
+    session.thinkingLevelResult = (level) => ({ thinkingLevel: level === "xhigh" ? "high" : level }); // the model's ceiling
+    await manager.setAgentThinkingOption(agentId, "xhigh");
+    expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
     session.emit({ type: "process_exit", error: "synthetic exit" });
+    resumesSavedThinking(runtime, "xhigh");
     await manager.setAgentMode(agentId, "write");
     expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("high");
+    expect(runtime.latestSession().state.thinkingLevel).toBe("high");
+  });
+
+  test("an adaptive selection the daemon recorded stays adaptive in the next runtime", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    session.thinkingLevelResult = (level) => (level === "auto" ? { thinkingLevel: "medium", configured: "auto" } : { thinkingLevel: level });
+    await manager.setAgentThinkingOption(agentId, "auto");
+    expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("auto");
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    resumesSavedThinking(runtime, "high");
+    await manager.setAgentMode(agentId, "write");
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("auto");
+    expect(runtime.latestSession().state.configuredThinkingLevel).toBe("auto");
+  });
+
+  test("a thinking change OMP makes on its own, outside any request, is recorded and survives a replacement", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    session.emit({ type: "thinking_level_changed", thinkingLevel: "low" }); // e.g. `/switch @role`
+    await vi.waitFor(() => expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("low"));
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    resumesSavedThinking(runtime, "xhigh");
+    await manager.setAgentMode(agentId, "write");
+    expect(runtime.recordedLaunches.at(-1)?.thinkingOptionId).toBe("low");
   });
 
   test("a Fast change answered after the runtime died rejects and records no option", async () => {

@@ -397,8 +397,16 @@ export class FakeOmpSession implements OmpRuntimeSession {
     return this.setModelResult;
   }
 
+  /** What OMP makes of a requested level (a clamp, an adaptive `auto`); by default the level itself. */
+  thinkingLevelResult: (level: OmpThinkingLevel) => { thinkingLevel: OmpThinkingLevel; configured?: OmpThinkingLevel } =
+    (level) => ({ thinkingLevel: level });
+
   async setThinkingLevel(level: OmpThinkingLevel): Promise<void> {
     this.setThinkingLevelRequests.push(level);
+    // As OMP's RPC: the session setter applies the level and emits `thinking_level_changed` before the reply.
+    const result = this.thinkingLevelResult(level);
+    this.state = { ...this.state, thinkingLevel: result.thinkingLevel, configuredThinkingLevel: result.configured };
+    this.emit({ type: "thinking_level_changed", ...result });
   }
 
   async getSessionStats(): Promise<OmpSessionStats> {
