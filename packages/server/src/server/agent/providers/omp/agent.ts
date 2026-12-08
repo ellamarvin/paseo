@@ -763,16 +763,21 @@ export class OmpAgentSession implements AgentSession {
   private activePromptError: string | null = null;
   private readonly pendingPromptResults = new Map<string, OmpPromptResult>();
   private pendingNoTurnCompletionAbort: AbortController | null = null;
+  /** The thinking selection published (runtime info, events) and the one OMP's own changes are deduplicated against. */
   private lastKnownThinkingOptionId: string | null;
   /**
    * The thinking RPC this session has out, on the runtime it went to. OMP applies the level and emits
-   * `thinking_level_changed` before it answers: that echo is the request's observed result (`observed`, the selection
-   * and the level OMP runs), not a change of OMP's own, so it neither records nor reports anything.
+   * `thinking_level_changed` before it answers: that echo is the request's observed result (`observed`), not a change of
+   * OMP's own, so it neither records nor reports anything. Capture ends at the reply frame itself (`onReply`), so a
+   * change OMP makes later, even in the same stdout chunk, is OMP's own.
    */
-  private thinkingRequest: {
-    runtime: OmpRuntimeSession;
-    observed?: { selection: OmpThinkingLevel; level: OmpThinkingLevel | undefined };
-  } | null = null;
+  private thinkingRequest: { runtime: OmpRuntimeSession; observed?: OmpThinkingLevel } | null = null;
+  /**
+   * What the last thinking RPC got from its runtime: the owned echo's selection, or none when OMP emitted nothing (an
+   * unchanged clamp), in which case the final native state answers. Shown only to the daemon's final read
+   * (`getRuntimeInfo`), never published, until the daemon records it (`thinkingOptionCommitted`).
+   */
+  private thinkingReceipt: { runtime: OmpRuntimeSession; observed: OmpThinkingLevel | undefined } | null = null;
   /**
    * The thinking selection the daemon last accepted: as opened (the configured selection OMP reported when no option was
    * set, an adaptive `auto` included), then each recorded change.
@@ -863,12 +868,10 @@ export class OmpAgentSession implements AgentSession {
       },
     });
     this.subagentCardTracker = new OmpSubagentCardTracker();
-    this.lastKnownThinkingOptionId =
-      normalizeOmpThinkingOption(options.config.thinkingOptionId) ??
-      this.state.thinkingLevel ??
-      null;
     this.acceptedThinking =
       normalizeOmpThinkingOption(options.config.thinkingOptionId) ?? selectedThinking(this.state);
+    // Reported and deduplicated from the same selector a replacement launches with (an inherited `auto` stays `auto`).
+    this.lastKnownThinkingOptionId = this.acceptedThinking ?? null;
     this.attachRuntime(this.runtimeSession);
   }
 
@@ -959,10 +962,12 @@ export class OmpAgentSession implements AgentSession {
 
   /** The daemon recorded this thinking level: a replacement runtime launches with it (`setThinkingOption` never writes it). */
   thinkingOptionCommitted(thinkingOptionId: string | null): void {
+    this.thinkingReceipt = null;
     const thinkingLevel = normalizeOmpThinkingOption(thinkingOptionId);
     if (!thinkingLevel) return;
     this.config.thinkingOptionId = thinkingLevel;
     this.acceptedThinking = thinkingLevel;
+    this.lastKnownThinkingOptionId = thinkingLevel;
   }
 
   /** A replacement runtime starts from the Fast the session has recorded, not the one it opened with. */
@@ -1181,7 +1186,11 @@ export class OmpAgentSession implements AgentSession {
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
     await this.refreshState();
-    return this.runtimeInfoFromState();
+    const info = this.runtimeInfoFromState();
+    // The daemon's read after a thinking RPC: what the live runtime made of it (the owned echo, else its final state).
+    const receipt = this.thinkingReceipt;
+    if (!receipt || !this.isCurrentRuntime(receipt.runtime)) return info;
+    return { ...info, thinkingOptionId: receipt.observed ?? selectedThinking(this.state) ?? info.thinkingOptionId };
   }
 
   private runtimeInfoFromState(): AgentRuntimeInfo {
@@ -1700,21 +1709,30 @@ export class OmpAgentSession implements AgentSession {
       normalizeOmpThinkingOption(thinkingOptionId) ?? DEFAULT_OMP_THINKING_LEVEL;
     const runtime = this.runtimeSession;
     const request: NonNullable<typeof this.thinkingRequest> = { runtime };
+    let receipt: NonNullable<typeof this.thinkingReceipt> | undefined;
+    // At the reply frame: capture ends and the receipt is taken, so a change OMP makes after it (even in the same chunk)
+    // is its own and supersedes the receipt (handleThinkingLevelChanged).
+    const reply = () => {
+      if (this.thinkingRequest !== request) return;
+      this.thinkingRequest = null;
+      receipt = { runtime, observed: request.observed };
+      this.thinkingReceipt = receipt;
+    };
+    this.thinkingReceipt = null;
     this.thinkingRequest = request;
     try {
-      await runtime.setThinkingLevel(thinkingLevel);
+      await runtime.setThinkingLevel(thinkingLevel, reply);
+    } catch (error) {
+      if (receipt && this.thinkingReceipt === receipt) this.thinkingReceipt = null;
+      throw error;
     } finally {
       if (this.thinkingRequest === request) this.thinkingRequest = null;
     }
     if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the thinking level was being set");
-    // What the live runtime made of it (a clamped level, a configured `auto`), else what was asked.
-    this.lastKnownThinkingOptionId = request.observed?.selection ?? thinkingLevel;
-    // The restart config is not written here: the daemon records the level only once its final read finds this runtime
-    // still running (`thinkingOptionCommitted`).
-    this.state = {
-      ...this.state,
-      thinkingLevel: request.observed?.level ?? request.observed?.selection ?? thinkingLevel,
-    };
+    // A runtime that never called back: the receipt is taken now.
+    if (!receipt) this.thinkingReceipt = { runtime, observed: request.observed };
+    // Nothing is published or recorded here: the daemon's final read sees the receipt, and only its commit
+    // (`thinkingOptionCommitted`) makes it the session's selection and the restart config.
   }
 
   private emit(event: AgentStreamEvent): void {
@@ -2098,12 +2116,14 @@ export class OmpAgentSession implements AgentSession {
     // The echo of this session's own thinking RPC: its result, kept for the request (setThinkingOption).
     const request = this.thinkingRequest;
     if (request && request.runtime === this.runtimeSession) {
-      request.observed = { selection: thinkingLevel, level: normalizeOmpThinkingOption(event.thinkingLevel) ?? undefined };
+      request.observed = thinkingLevel;
       return true;
     }
     if (thinkingLevel === this.lastKnownThinkingOptionId) {
       return true;
     }
+    // OMP's own change after the RPC's reply is newer than its receipt: the daemon's final read reports this one.
+    this.thinkingReceipt = null;
     this.lastKnownThinkingOptionId = thinkingLevel;
     this.config.thinkingOptionId = thinkingLevel;
     this.acceptedThinking = thinkingLevel;
@@ -2819,7 +2839,9 @@ export class OmpAgentSession implements AgentSession {
   // Runtime info goes out before any option event: a managed snapshot never shows the old MCP beside new options.
   private installState(state: OmpSessionState, from: OmpRuntimeSession, publish = false): boolean {
     if (this.closed || this.runtimeDead || from !== this.runtimeSession) return false;
-    const before = this.state.fastModeEnabled;
+    // A replacement is compared with the Fast the daemon accepted, not the retired runtime's cache (which may hold a
+    // refused acknowledgement): restoring the accepted value is no change, so no override is stored where none existed.
+    const before = publish ? this.acceptedFastMode : this.state.fastModeEnabled;
     this.state = state;
     // A snapshot of another session is dropped here even when this state carries none.
     if (this.acceptMcpStatus(state.mcp) || publish) this.publishRuntimeInfo();

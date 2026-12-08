@@ -67,7 +67,8 @@ export interface OmpRuntimeSession {
   getMessages(): Promise<OmpAgentMessage[]>;
   getAvailableModels(timeoutMs?: number | null): Promise<OmpModel[]>;
   setModel(provider: string, modelId: string): Promise<OmpModel>;
-  setThinkingLevel(level: OmpThinkingLevel): Promise<void>;
+  /** `onReply`: called synchronously at OMP's reply, before any frame after it is routed. */
+  setThinkingLevel(level: OmpThinkingLevel, onReply?: () => void): Promise<void>;
   getSessionStats(): Promise<OmpSessionStats>;
   getCommands(): Promise<OmpRpcSlashCommand[]>;
   setSubagentSubscription(level: OmpSubagentSubscriptionLevel): Promise<void>;

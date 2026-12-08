@@ -45,6 +45,8 @@ interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout | null;
+  /** Called synchronously when the response frame is decoded, before frames after it in the same chunk. */
+  onResponse?: () => void;
 }
 
 export interface JsonlRpcExit {
@@ -158,6 +160,7 @@ export class JsonlRpcProcess {
   startRequest(
     command: { type: string; [key: string]: unknown },
     timeoutMs?: number | null,
+    onResponse?: () => void,
   ): { id: string; promise: Promise<unknown> } {
     if (this.disposed) {
       return {
@@ -182,17 +185,19 @@ export class JsonlRpcProcess {
           ),
         );
       });
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, onResponse });
       this.send({ ...command, id });
     });
     return { id, promise };
   }
 
+  /** `onResponse`: called synchronously at the response frame, while later frames of the same chunk are not yet routed. */
   request(
     command: { type: string; [key: string]: unknown },
     timeoutMs?: number | null,
+    onResponse?: () => void,
   ): Promise<unknown> {
-    return this.startRequest(command, timeoutMs).promise;
+    return this.startRequest(command, timeoutMs, onResponse).promise;
   }
 
   /**
@@ -333,6 +338,7 @@ export class JsonlRpcProcess {
       clearTimeout(pending.timer);
     }
     this.pending.delete(response.id);
+    pending.onResponse?.();
     if (!response.success) {
       pending.reject(
         new Error(

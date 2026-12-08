@@ -231,8 +231,8 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     return OmpModelSchema.parse(await this.request({ type: "set_model", provider, modelId }));
   }
 
-  async setThinkingLevel(level: OmpThinkingLevel): Promise<void> {
-    await this.request({ type: "set_thinking_level", level });
+  async setThinkingLevel(level: OmpThinkingLevel, onReply?: () => void): Promise<void> {
+    await this.request({ type: "set_thinking_level", level }, undefined, onReply);
   }
 
   async getSessionStats(): Promise<OmpSessionStats> {
@@ -338,8 +338,8 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     }
   }
 
-  private request(command: OmpRpcCommand, timeoutMs?: number | null): Promise<unknown> {
-    return this.process.request(OmpRpcCommandSchema.parse(command), timeoutMs);
+  private request(command: OmpRpcCommand, timeoutMs?: number | null, onResponse?: () => void): Promise<unknown> {
+    return this.process.request(OmpRpcCommandSchema.parse(command), timeoutMs, onResponse);
   }
 
   private requestStopWork(command: OmpRpcCommand, canRetire?: () => boolean): Promise<void> {

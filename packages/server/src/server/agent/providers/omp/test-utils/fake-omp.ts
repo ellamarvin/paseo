@@ -401,12 +401,20 @@ export class FakeOmpSession implements OmpRuntimeSession {
   thinkingLevelResult: (level: OmpThinkingLevel) => { thinkingLevel: OmpThinkingLevel; configured?: OmpThinkingLevel } =
     (level) => ({ thinkingLevel: level });
 
-  async setThinkingLevel(level: OmpThinkingLevel): Promise<void> {
+  /** Frames OMP writes after the reply in the same stdout chunk: routed synchronously, before the caller resumes. */
+  afterThinkingReply: Array<Record<string, unknown>> = [];
+
+  async setThinkingLevel(level: OmpThinkingLevel, onReply?: () => void): Promise<void> {
     this.setThinkingLevelRequests.push(level);
-    // As OMP's RPC: the session setter applies the level and emits `thinking_level_changed` before the reply.
+    // As OMP's RPC: the session setter applies the level and emits `thinking_level_changed` before the reply, and only
+    // when something changed (a clamp to the level already running emits nothing).
     const result = this.thinkingLevelResult(level);
+    const changed =
+      result.thinkingLevel !== this.state.thinkingLevel || result.configured !== this.state.configuredThinkingLevel;
     this.state = { ...this.state, thinkingLevel: result.thinkingLevel, configuredThinkingLevel: result.configured };
-    this.emit({ type: "thinking_level_changed", ...result });
+    if (changed) this.emit({ type: "thinking_level_changed", ...result });
+    onReply?.();
+    for (const frame of this.afterThinkingReply.splice(0)) this.emit(frame as OmpRuntimeEvent);
   }
 
   async getSessionStats(): Promise<OmpSessionStats> {
