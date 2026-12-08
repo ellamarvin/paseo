@@ -3830,8 +3830,10 @@ export class AgentManager {
           const normalizedModelId =
             typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
 
+          const epoch = agent.session.runtimeEpoch?.();
           const selection = await agent.session.setModel?.(normalizedModelId);
           await this.drainSessionEvents(agentId);
+          this.assertSameRuntime(agent, epoch);
 
           // A reset clears the preference even when the provider retains its active model.
           let effectiveModelId = normalizedModelId;
@@ -3932,10 +3934,13 @@ export class AgentManager {
               Object.keys(patch).map((key) => [key, resolved[key] ?? null]),
             );
             const modelBefore = agent.runtimeInfo?.model;
+            const epoch = agent.session.runtimeEpoch?.();
             ended = (await agent.session.applyOptions(sent)) ?? {};
             // Changes the provider made on its own while applying are older than its final answer.
             await this.drainSessionEvents(agentId);
             await this.refreshRuntimeInfo(agent, { emit: false });
+            // Through the final read: the runtime that applied them must still be the one running.
+            this.assertSameRuntime(agent, epoch);
             // An option can choose the model too, as an fx connection does. Reopening the agent on
             // the earlier preference would send that model to the new connection.
             const modelAfter = agent.runtimeInfo?.model;
@@ -3951,6 +3956,16 @@ export class AgentManager {
         options,
       ),
     );
+  }
+
+  /**
+   * A settings change commits only for the runtime that applied it (`AgentSession.runtimeEpoch`): when that runtime
+   * died or was replaced before the commit, nothing is recorded. Providers without an epoch always pass.
+   */
+  private assertSameRuntime(agent: ActiveManagedAgent, epoch: number | undefined): void {
+    if (agent.session.runtimeEpoch?.() !== epoch) {
+      throw new Error("The agent's runtime changed while its settings were being applied");
+    }
   }
 
   /** The config as the opened session left it: its own difference from the options it was given. */

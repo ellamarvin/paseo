@@ -760,6 +760,8 @@ export class OmpAgentSession implements AgentSession {
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
+  /** Counts the runtimes this session has spoken with (`runtimeEpoch`). */
+  private runtimeCount = 0;
   private canStopBackgroundJobs: boolean;
   private replacingRuntime: Promise<void> | null = null;
   private unsubscribeRuntime: (() => void) | null = null;
@@ -1199,6 +1201,11 @@ export class OmpAgentSession implements AgentSession {
     return !this.closed && !this.runtimeDead && runtime === this.runtimeSession;
   }
 
+  /** The live runtime's number, or -1 while none is alive (dead or closed); changes with every replacement. */
+  runtimeEpoch(): number {
+    return this.closed || this.runtimeDead ? -1 : this.runtimeCount;
+  }
+
   /** The runtime is known dead: its MCP status (OMP's own and its bridge's) ends now. */
   private retireRuntime(): void {
     this.runtimeDead = true;
@@ -1263,6 +1270,7 @@ export class OmpAgentSession implements AgentSession {
         // Runtime, bridge and state are installed together before anything is published, so the new bridge is never
         // reported under the old session's id. A new OMP process numbers its MCP snapshots from 1 again.
         this.runtimeSession = next;
+        this.runtimeCount++;
         this.hostTools = restarted.hostTools;
         this.watchBridge(restarted.hostTools);
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;

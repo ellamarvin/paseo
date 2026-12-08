@@ -911,6 +911,13 @@ export interface AgentSession {
    */
   applyOptions?(options: ProviderOptions): Promise<Record<string, unknown> | void>;
   /**
+   * For providers whose session can lose or replace the process that answers it: a value that changes whenever that
+   * happens (or `-1` while none is alive). The daemon reads it before a settings change and again at the moment it
+   * would record the result; a difference means the runtime that applied the settings is gone, and nothing is recorded.
+   * Providers without it keep today's semantics.
+   */
+  runtimeEpoch?(): number;
+  /**
    * Rewinds the provider conversation to before the prompt `messageId`. Resolves with what the
    * provider actually removed; `void` means exactly the target and everything after it. Rejects
    * with `RewindNotAppliedError` only when the conversation is known to be unchanged; any other

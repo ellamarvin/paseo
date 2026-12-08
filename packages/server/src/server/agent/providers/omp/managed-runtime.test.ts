@@ -84,6 +84,20 @@ function holdFirst<K extends "setFastMode" | "setModel" | "abort" | "getState">(
 }
 
 describe("a managed OMP agent records only what the live runtime settled", () => {
+  test("a Fast change the live runtime acknowledged records nothing when that runtime exits during the manager's final read", async () => {
+    const { manager, agentId, session } = await managed();
+    session.fastModeResult = { enabled: true, active: true };
+    // The provider's own answer comes from the live runtime; the read the manager makes before committing is held.
+    const held = holdFirst(session, "getState", () => ({ ...session.state }));
+    const applying = manager.setAgentOptions(agentId, { fast_mode: true });
+    await held.called;
+    expect(session.setFastModeRequests).toEqual([true]);
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    held.release();
+    await expect(applying).rejects.toThrow(/runtime changed/);
+    expect(manager.getAgent(agentId)?.effectiveOptions?.fast_mode).not.toBe(true);
+  });
+
   test("a Fast change answered after the runtime died rejects and records no option", async () => {
     const { manager, agentId, session } = await managed();
     const held = holdFirst(session, "setFastMode", () => ({ enabled: true, active: true }));
