@@ -18,6 +18,8 @@ interface HttpMcpOptions {
   holdTermination?: boolean;
   /** Accepts the client's `notifications/initialized` and never answers it. */
   holdInitialized?: boolean;
+  /** Answers 503 to a request that would start a new session, as a server that is going away. */
+  refuseNewSessions?: boolean;
 }
 
 /** An authenticated Streamable HTTP MCP server, shaped like Hub's execution endpoint. */
@@ -51,6 +53,10 @@ export class HttpMcpFixture {
         // The protocol answers an unknown session with 404, so the client starts a new one.
         if (existing) void existing.handleRequest(request, response, body);
         else response.writeHead(404).end();
+        return;
+      }
+      if (options.refuseNewSessions) {
+        response.writeHead(503).end();
         return;
       }
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({

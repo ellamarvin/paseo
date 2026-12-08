@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { McpServerConfig } from "../../agent-sdk-types.js";
 import { connectMcpServer, type McpClientConnection } from "../../mcp-client-connection.js";
 import type { PaseoToolResult } from "../../tools/types.js";
-import type { OmpRpcHostToolDefinition } from "./rpc-types.js";
+import { type OmpRpcHostToolDefinition, SAFE_MCP_SERVER_NAME } from "./rpc-types.js";
 
 interface BridgedTool {
   connection: McpClientConnection;
@@ -36,7 +36,7 @@ export class OmpMcpBridge {
     }));
   }
 
-  /** Called when a bridged server's connection closes on its own. */
+  /** Called when a bridged server's connection is lost or recovers on its own. */
   onStatusChange(listener: () => void): () => void {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
@@ -64,7 +64,15 @@ export class OmpMcpBridge {
           });
           return { serverName, connection };
         } catch (error) {
-          logger.warn({ err: error, server: serverName }, "OMP MCP server unavailable");
+          // Never the configured name unless it is a plain label, nor the error's text (a URL, header or command can be in it).
+          logger.warn(
+            {
+              server: SAFE_MCP_SERVER_NAME.test(serverName) ? serverName : "(unnamed)",
+              transport: config.type,
+              failure: connectFailure(error),
+            },
+            "OMP MCP server unavailable",
+          );
           return null;
         }
       }),
@@ -73,7 +81,7 @@ export class OmpMcpBridge {
       const connection = connections[index];
       bridge.servers.push({ name: serverName, connection: connection?.connection ?? null });
       if (!connection) continue;
-      connection.connection.onClosed(() => {
+      connection.connection.onStateChange(() => {
         for (const listener of bridge.changeListeners) listener();
       });
       bridge.connections.push(connection.connection);
@@ -132,4 +140,16 @@ function bridgeName(server: string, tool: string): string {
     name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, length);
   // 64 characters also fits the stricter model tool-name limits OMP can reach.
   return `mcp_${clean(server, 20)}__${clean(tool, 25)}_${hash}`;
+}
+
+/**
+ * Why a bridged server did not connect, as a fixed category: never the error's text, which can quote a URL,
+ * header or command line from the server's configuration.
+ */
+export function connectFailure(error: unknown): "timeout" | "spawn" | "http" | "protocol" {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (typeof code === "string" && /^E[A-Z]+$/.test(code)) return "spawn";
+  if (typeof code === "number") return "http";
+  if (error instanceof Error && error.message.startsWith("MCP server did not connect within")) return "timeout";
+  return "protocol";
 }

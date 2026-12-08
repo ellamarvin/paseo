@@ -109,3 +109,20 @@ describe("provider line admission", () => {
     expect(failures).toHaveLength(1);
   });
 });
+
+describe("JsonlFrameDecoder problem details", () => {
+  it("report a malformed line or chunk by size and kind, never by its text", () => {
+    const details: unknown[] = [];
+    const decoder = new JsonlFrameDecoder({
+      frame: () => undefined,
+      problem: (problem, detail) => details.push({ problem, detail }),
+    });
+    decoder.write('{"type":"notice","note":"SYNTHETIC-LABEL-7f3a\n');
+    decoder.write('{"type":"rpc_chunk","note":"SYNTHETIC-LABEL-7f3a"}\n');
+    expect(details).toEqual([
+      { problem: "invalid-json", detail: { bytes: 45 } },
+      { problem: "invalid-chunk", detail: undefined },
+    ]);
+    expect(JSON.stringify(details)).not.toContain("SYNTHETIC");
+  });
+});

@@ -197,8 +197,9 @@ export class JsonlFrameDecoder {
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
-    } catch (error) {
-      this.receiver.problem("invalid-json", { error, line });
+    } catch {
+      // Only the size: the line, and the parser's message quoting it, may carry anything the process printed.
+      this.receiver.problem("invalid-json", { bytes: Buffer.byteLength(line) });
       return;
     }
     const frame = objectFrame(parsed);
@@ -213,7 +214,7 @@ export class JsonlFrameDecoder {
   private consumeChunk(frame: Record<string, unknown>): void {
     const header = chunkHeader(frame);
     if (!header) {
-      this.drop("invalid-chunk", frame);
+      this.drop("invalid-chunk");
       return;
     }
     const bytes = chunkBytes(header.data);
@@ -266,7 +267,7 @@ export class JsonlFrameDecoder {
       if (frame) this.receiver.frame(frame);
       else this.receiver.problem("invalid-chunk-payload");
     } catch (error) {
-      this.receiver.problem("invalid-chunk-payload", error);
+      this.receiver.problem("invalid-chunk-payload", { error: error instanceof Error ? error.name : "unknown" });
     }
   }
 

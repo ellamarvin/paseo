@@ -68,3 +68,34 @@ test("connecting fails when an HTTP MCP server never answers the end of the hand
     await server.close();
   }
 }, 20_000);
+
+test("an expired HTTP session is lost at once and recovers only when its renewal succeeds", async () => {
+  const options: { token: string; marker: string; refuseNewSessions?: boolean } = { token: "token", marker: "MARKER" };
+  const server = await HttpMcpFixture.start(options);
+  try {
+    const connection = await connectMcpServer({
+      config: { type: "http", url: server.url, headers: { Authorization: "Bearer token" } },
+      cwd: tmpdir(),
+      env: {},
+      clientName: "paseo-test",
+    });
+    const seen: boolean[] = [];
+    connection.onStateChange(() => seen.push(connection.isOpen()));
+    expect(connection.isOpen()).toBe(true);
+
+    // Renewal succeeds: lost while the old session is gone, open again only on the new one.
+    server.expireSessions();
+    await connection.callTool("marker", {});
+    expect(seen).toEqual([false, true]);
+
+    // Renewal fails (the server starts no new session): lost, and it stays lost.
+    server.expireSessions();
+    options.refuseNewSessions = true;
+    await expect(connection.callTool("marker", {})).rejects.toThrow();
+    expect(seen).toEqual([false, true, false]);
+    expect(connection.isOpen()).toBe(false);
+    await connection.close();
+  } finally {
+    await server.close();
+  }
+});

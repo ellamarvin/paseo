@@ -29,10 +29,10 @@ export interface McpClientConnection {
     signal?: AbortSignal,
   ): Promise<PaseoToolResult>;
   close(): Promise<void>;
-  /** False once the transport closed (a stdio server exited, the stream dropped) or `close()` ran. */
+  /** False once the transport closed (a stdio server exited, the stream dropped, an HTTP session expired) or `close()` ran. */
   isOpen(): boolean;
-  /** Called when the transport closes on its own; the server's state is then `isOpen() === false`. */
-  onClosed(listener: () => void): void;
+  /** Called when `isOpen()` changes on its own: the transport was lost, or an expired session was renewed. */
+  onStateChange(listener: () => void): void;
 }
 
 export interface ConnectMcpServerInput {
@@ -82,13 +82,16 @@ function createConnection(
   let renewing: Promise<Client> | undefined;
   let closed: Promise<void> | undefined;
   let lost = false;
-  const closedListeners = new Set<() => void>();
+  const listeners = new Set<() => void>();
+  const setLost = (next: boolean) => {
+    if (lost === next) return;
+    lost = next;
+    for (const listener of listeners) listener();
+  };
   // Only the client in use speaks for the connection: a renewed one replaces a stale one's verdict.
   const watch = (target: Client) => {
     target.onclose = () => {
-      if (target !== client || lost) return;
-      lost = true;
-      for (const listener of closedListeners) listener();
+      if (target === client) setLost(true);
     };
   };
   watch(initial);
@@ -96,6 +99,8 @@ function createConnection(
   // The protocol then asks the client to start a new session.
   function renew(stale: Client): Promise<Client> {
     if (client !== stale) return Promise.resolve(client);
+    // The expired session is gone now, whether or not its transport says so or the renewal succeeds.
+    setLost(true);
     renewing ??= openClient(input)
       .then(async (next) => {
         if (closed) {
@@ -103,9 +108,9 @@ function createConnection(
           throw new Error("MCP connection closed while it reconnected");
         }
         client = next.client;
-        lost = false;
         watch(client);
         void terminate(stale);
+        setLost(false);
         return client;
       })
       .finally(() => {
@@ -150,8 +155,8 @@ function createConnection(
       return closed;
     },
     isOpen: () => !closed && !lost,
-    onClosed(listener) {
-      closedListeners.add(listener);
+    onStateChange(listener) {
+      listeners.add(listener);
     },
   };
 }

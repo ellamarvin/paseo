@@ -842,7 +842,10 @@ export class OmpAgentSession implements AgentSession {
 
   private attachRuntime(runtime: OmpRuntimeSession): void {
     this.unsubscribeRuntime = runtime.onEvent((event) => {
-      if (!this.closed && runtime === this.runtimeSession) this.handleRuntimeEvent(event);
+      if (this.closed || runtime !== this.runtimeSession) return;
+      // A runtime known dead speaks only to report its exit; anything else it still sends is stale.
+      if (this.runtimeDead && !isProcessExitEvent(event)) return;
+      this.handleRuntimeEvent(event);
     });
     void runtime.setSubagentSubscription("events").catch((eventsError: unknown) => {
       this.logger.debug(
@@ -1247,10 +1250,10 @@ export class OmpAgentSession implements AgentSession {
         // A new OMP process numbers its MCP snapshots from 1 again; the old one's is over.
         this.mcpStatus = null;
         this.publishRuntimeInfo();
+        this.runtimeDead = false;
         this.installState(state, next);
         this.currentModeId = modeId;
         this.config.modeId = modeId;
-        this.runtimeDead = false;
         this.clearBackgroundWork();
         this.attachRuntime(next);
         this.subagentIndex.clear(old);
@@ -1362,7 +1365,7 @@ export class OmpAgentSession implements AgentSession {
       const state = await runtime.getState();
       // The run resumed, ended, or was interrupted while the state check was in flight.
       if (this.activeTurnId !== turnId || this.messagesAwaitingAsyncWork !== messages) return;
-      this.installState(state, runtime);
+      if (!this.installState(state, runtime)) return;
       if (isOmpSessionSettled(state)) this.completeTurn(turnId, messages);
     } catch (error) {
       // The job is stopped either way, so this must not surface as a failed Stop.
@@ -2649,7 +2652,7 @@ export class OmpAgentSession implements AgentSession {
       try {
         const runtime = this.runtimeSession;
         const state = await runtime.getState();
-        this.installState(state, runtime);
+        if (!this.installState(state, runtime)) return;
         if (this.closed || !this.activeTurnStarted || this.currentTurnIdForEvent() !== turnId) {
           // An interrupt settled this turn while the state check was in flight.
           return;
@@ -2700,8 +2703,10 @@ export class OmpAgentSession implements AgentSession {
 
   // The runtime owns Fast: whatever it reports is what the session now runs with, so every state
   // read from the runtime is installed here and a difference is published once. `from`: the runtime
-  // that answered; a reply from an exited or replaced one, or after close, never sets the MCP status.
-  private installState(state: OmpSessionState, from: OmpRuntimeSession): void {
+  // that answered. A reply from a dead or replaced runtime, or after close, changes nothing and emits
+  // nothing; returns whether the state was installed.
+  private installState(state: OmpSessionState, from: OmpRuntimeSession): boolean {
+    if (this.closed || this.runtimeDead || from !== this.runtimeSession) return false;
     const before = this.state.fastModeEnabled;
     this.state = state;
     if (this.state.fastModeEnabled !== before && typeof this.state.fastModeEnabled === "boolean") {
@@ -2712,9 +2717,9 @@ export class OmpAgentSession implements AgentSession {
         patch: { fast_mode: this.state.fastModeEnabled },
       });
     }
-    if (this.closed || from !== this.runtimeSession) return;
     // A snapshot of another session is dropped here even when this state carries none.
     if (this.acceptMcpStatus(state.mcp)) this.publishRuntimeInfo();
+    return true;
   }
 
   private async refreshAfterTurn(finalUsage: Promise<void>): Promise<void> {

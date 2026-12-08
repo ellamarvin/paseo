@@ -111,7 +111,8 @@ export class JsonlRpcProcess {
           return;
         }
         this.options.logger.warn(
-          { problem, detail },
+          // The decoder reports sizes and error classes only; an error object here is named, never quoted.
+          { problem, ...(detail instanceof Error ? { error: detail.name } : { detail }) },
           `Ignoring invalid ${this.diagnosticName} frame`,
         );
       },
