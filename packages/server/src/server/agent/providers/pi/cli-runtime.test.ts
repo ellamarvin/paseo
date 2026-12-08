@@ -359,7 +359,9 @@ describe("PiCliRuntime", () => {
     expect(session.environment).toBe(environment);
     expect(environment).toBeDefined();
 
-    await expect(state).rejects.toThrow("boom");
+    const failure = await state.then(() => undefined, (error: Error) => error);
+    expect(failure?.message).toMatch(/exited with code 1 and signal null$/);
+    expect(failure?.message).not.toContain("boom");
   });
 
   test("rejects pending commands when the Pi session closes", async () => {

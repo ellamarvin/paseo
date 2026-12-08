@@ -898,8 +898,8 @@ export class OmpAgentSession implements AgentSession {
     if (requested !== this.state.fastModeEnabled) {
       const runtime = this.runtimeSession;
       const result = await runtime.setFastMode(requested);
-      // Answered by a runtime that has since died or been replaced: it describes no runtime the session has.
-      if (!this.isCurrentRuntime(runtime)) return {};
+      // Answered by a runtime that has since died or been replaced: it set nothing the session has, so it is no success.
+      if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while fast mode was being set");
       this.state = {
         ...this.state,
         fastModeEnabled: result.enabled,
@@ -1268,10 +1268,10 @@ export class OmpAgentSession implements AgentSession {
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
         this.mcpStatus = null;
         this.runtimeDead = false;
-        this.installState(state, next);
-        this.publishRuntimeInfo();
         this.currentModeId = modeId;
         this.config.modeId = modeId;
+        // Its runtime info (new session, mode and MCP) is published before any option event the new state causes.
+        this.installState(state, next, true);
         this.clearBackgroundWork();
         this.attachRuntime(next);
         this.subagentIndex.clear(old);
@@ -1623,9 +1623,10 @@ export class OmpAgentSession implements AgentSession {
 
     const runtime = this.runtimeSession;
     const model = await runtime.setModel(parsedReference.provider, parsedReference.id);
-    if (!this.isCurrentRuntime(runtime)) throw new Error("OMP runtime changed while the model was being set");
+    const state = await runtime.getState();
+    // Both answers must come from the runtime still current before anything is recorded as set.
+    if (!this.installState(state, runtime)) throw new Error("OMP runtime changed while the model was being set");
     this.config.model = `${model.provider}/${model.id}`;
-    await this.refreshState();
     return { model: modelToId(this.state.model) };
   }
 
@@ -2698,6 +2699,7 @@ export class OmpAgentSession implements AgentSession {
    */
   private async failProviderIdleTurn(turnId: string | undefined): Promise<void> {
     const runtime = this.runtimeSession;
+    let abortFailed = false;
     try {
       await runtime.abort();
     } catch (error) {
@@ -2706,13 +2708,13 @@ export class OmpAgentSession implements AgentSession {
         { failure: error instanceof Error ? error.name : "unknown" },
         "OMP idle deadline abort failed; the next prompt will replace the runtime",
       );
-      // A late failure of an abort sent to a runtime since replaced says nothing about the replacement.
-      if (runtime === this.runtimeSession && !this.closed) this.retireRuntime();
+      abortFailed = true;
     }
+    // Settled after the runtime was replaced, or the turn ended or another began: the prompts, questions and runtime
+    // it would clear, retire or fail now belong to someone else.
+    if (this.closed || runtime !== this.runtimeSession || this.currentTurnIdForEvent() !== turnId) return;
+    if (abortFailed) this.retireRuntime();
     this.clearPendingExtensionUiRequests();
-    if (this.closed || this.currentTurnIdForEvent() !== turnId) {
-      return;
-    }
     this.resetActiveTurn({ terminalizeWork: true });
     this.emit({
       type: "turn_failed",
@@ -2732,10 +2734,14 @@ export class OmpAgentSession implements AgentSession {
   // read from the runtime is installed here and a difference is published once. `from`: the runtime
   // that answered. A reply from a dead or replaced runtime, or after close, changes nothing and emits
   // nothing; returns whether the state was installed.
-  private installState(state: OmpSessionState, from: OmpRuntimeSession): boolean {
+  // `publish`: the runtime info changed too (a replacement runtime), so it is published even without an MCP change.
+  // Runtime info goes out before any option event: a managed snapshot never shows the old MCP beside new options.
+  private installState(state: OmpSessionState, from: OmpRuntimeSession, publish = false): boolean {
     if (this.closed || this.runtimeDead || from !== this.runtimeSession) return false;
     const before = this.state.fastModeEnabled;
     this.state = state;
+    // A snapshot of another session is dropped here even when this state carries none.
+    if (this.acceptMcpStatus(state.mcp) || publish) this.publishRuntimeInfo();
     if (this.state.fastModeEnabled !== before && typeof this.state.fastModeEnabled === "boolean") {
       this.rememberFastMode(this.state.fastModeEnabled);
       this.emit({
@@ -2744,8 +2750,6 @@ export class OmpAgentSession implements AgentSession {
         patch: { fast_mode: this.state.fastModeEnabled },
       });
     }
-    // A snapshot of another session is dropped here even when this state carries none.
-    if (this.acceptMcpStatus(state.mcp)) this.publishRuntimeInfo();
     return true;
   }
 

@@ -20,7 +20,6 @@ const STOP_WORK_TIMEOUT_MS = 5_000;
 
 class JsonlRpcRequestTimeout extends Error {}
 
-const STDERR_BUFFER_LIMIT = 8192;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 
@@ -88,7 +87,6 @@ export class JsonlRpcProcess {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly messageSubscribers = new Set<(message: Record<string, unknown>) => void>();
   private readonly exitSubscribers = new Set<(exit: JsonlRpcExit) => void>();
-  private stderrBuffer = "";
   private nextRequestId = 1;
   private disposed = false;
   private streamFailure: ProviderStreamLimitError | null = null;
@@ -121,12 +119,9 @@ export class JsonlRpcProcess {
     this.child.stdout.on("data", (chunk) => {
       this.handleStdoutChunk(chunk);
     });
-    this.child.stderr.on("data", (chunk) => {
-      this.stderrBuffer += chunk.toString();
-      if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
-        this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
-      }
-    });
+    // Drained so a chatty child never blocks on a full pipe, and never kept: what it prints can hold anything, and
+    // exit errors are logged and stored.
+    this.child.stderr.resume();
     this.child.stdin.on("error", (error) => {
       this.handleStdinError(error);
     });
@@ -137,9 +132,7 @@ export class JsonlRpcProcess {
       this.exited = true;
       const error =
         this.streamFailure ??
-        new Error(
-          `${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}\n${this.stderrBuffer}`.trim(),
-        );
+        new Error(`${this.diagnosticName} process exited with code ${code ?? "null"} and signal ${signal ?? "null"}`);
       const exit = { code, signal, error, stopTimedOut: this.stopTimedOut };
       for (const subscriber of this.exitSubscribers) {
         subscriber(exit);

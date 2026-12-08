@@ -247,20 +247,16 @@ describe("JsonlRpcProcess", () => {
     await rejection;
   });
 
-  test("rejects pending requests and publishes stderr when the child exits", async () => {
+  test("rejects pending requests with the exit code and signal, never the child's stderr, when the child exits", async () => {
     const transport = startProcess();
     const exit = nextExit(transport);
 
     const request = transport.request({ type: "exit" });
 
-    await expect(request).rejects.toThrow("child exploded");
-    await expect(exit).resolves.toMatchObject({
-      code: 7,
-      signal: null,
-      error: expect.objectContaining({
-        message: expect.stringContaining("child exploded"),
-      }),
-    });
+    await expect(request).rejects.toThrow(/process exited with code 7 and signal null$/);
+    const exited = await exit;
+    expect(exited).toMatchObject({ code: 7, signal: null });
+    expect(exited.error.message).not.toContain("child exploded");
   });
 
   test("rejects pending requests while shutting down the child process", async () => {

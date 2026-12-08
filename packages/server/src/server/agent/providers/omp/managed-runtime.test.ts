@@ -1,0 +1,191 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { AgentManager, type AgentManagerEvent } from "../../agent-manager.js";
+import { OmpAgentClient, type OmpProviderIdleScheduler } from "./agent.js";
+import type { OmpModel } from "./rpc-types.js";
+import { FakeOmp, type FakeOmpSession } from "./test-utils/fake-omp.js";
+
+// What a managed consumer sees of one OMP agent: these tests drive the provider only through AgentManager.
+
+const snapshot = (sessionId: string, server: string) => ({
+  sessionId,
+  revision: 1,
+  settled: true,
+  servers: [{ name: server, status: "connected" }],
+});
+
+class ManualIdleScheduler implements OmpProviderIdleScheduler {
+  private readonly retries: Array<() => void> = [];
+  private waits = 0;
+  private readonly waiters: Array<{ count: number; resolve: () => void }> = [];
+  waitForRetry(): Promise<void> {
+    this.waits += 1;
+    for (const waiter of this.waiters.splice(0)) {
+      if (this.waits >= waiter.count) waiter.resolve();
+      else this.waiters.push(waiter);
+    }
+    return new Promise((resolve) => this.retries.push(resolve));
+  }
+  waitForWaits(count: number): Promise<void> {
+    if (this.waits >= count) return Promise.resolve();
+    return new Promise((resolve) => this.waiters.push({ count, resolve }));
+  }
+  retry(): void {
+    this.retries.shift()?.();
+  }
+}
+
+async function managed(options: { scheduler?: OmpProviderIdleScheduler; deadlineMs?: number } = {}) {
+  const runtime = new FakeOmp();
+  const logger = createTestLogger();
+  const manager = new AgentManager({
+    clients: {
+      omp: new OmpAgentClient({
+        runtime,
+        logger,
+        runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+        providerIdleScheduler: options.scheduler,
+        providerIdleDeadlineMs: options.deadlineMs,
+      }),
+    },
+    logger,
+  });
+  const workdir = mkdtempSync(join(tmpdir(), "omp-managed-runtime-"));
+  const agent = await manager.createAgent({ provider: "omp", cwd: workdir }, undefined, { workspaceId: undefined });
+  onTestFinished(async () => {
+    await manager.closeAgent(agent.id).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  return { runtime, manager, agentId: agent.id, session: runtime.latestSession() };
+}
+
+/** Holds the first call of `method` on `session` until released; the call then answers with `answer()`. */
+function holdFirst<K extends "setFastMode" | "setModel" | "abort" | "getState">(
+  session: FakeOmpSession,
+  method: K,
+  answer: () => Awaited<ReturnType<FakeOmpSession[K]>>,
+) {
+  const original = (session[method] as (...args: unknown[]) => Promise<unknown>).bind(session);
+  const gate = Promise.withResolvers<void>();
+  const called = Promise.withResolvers<void>();
+  let first = true;
+  (session as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => {
+    if (!first) return original(...args);
+    first = false;
+    called.resolve();
+    await gate.promise;
+    return answer();
+  };
+  return { called: called.promise, release: gate.resolve };
+}
+
+describe("a managed OMP agent records only what the live runtime settled", () => {
+  test("a Fast change answered after the runtime died rejects and records no option", async () => {
+    const { manager, agentId, session } = await managed();
+    const held = holdFirst(session, "setFastMode", () => ({ enabled: true, active: true }));
+    const applying = manager.setAgentOptions(agentId, { fast_mode: true });
+    await held.called;
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    held.release();
+    await expect(applying).rejects.toThrow(/runtime changed/);
+    expect(manager.getAgent(agentId)?.effectiveOptions?.fast_mode).not.toBe(true);
+  });
+
+  test("a model answered after the runtime died rejects and leaves the configured model", async () => {
+    const { manager, agentId, session } = await managed();
+    const before = manager.getAgent(agentId)?.config.model;
+    const model = { provider: "synthetic", id: "late", name: "late" } as OmpModel;
+    const held = holdFirst(session, "setModel", () => model);
+    const setting = manager.setAgentModel(agentId, "synthetic/late");
+    await held.called;
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    held.release();
+    await expect(setting).rejects.toThrow(/runtime changed/);
+    expect(manager.getAgent(agentId)?.config.model).toBe(before);
+  });
+
+  test("a model whose state read is answered after the runtime died rejects and leaves the configured model", async () => {
+    const { manager, agentId, session } = await managed();
+    const before = manager.getAgent(agentId)?.config.model;
+    session.setModelResult = { provider: "synthetic", id: "late", name: "late" } as OmpModel;
+    // The model change itself lands; the state read after it is held while the runtime dies.
+    const held = holdFirst(session, "getState", () => ({ ...session.state }));
+    const setting = manager.setAgentModel(agentId, "synthetic/late");
+    await held.called;
+    session.emit({ type: "process_exit", error: "synthetic exit" });
+    held.release();
+    await expect(setting).rejects.toThrow(/runtime changed/);
+    expect(manager.getAgent(agentId)?.config.model).toBe(before);
+  });
+
+  test("a replacement runtime's MCP status reaches the managed agent before the options its state changed", async () => {
+    const { runtime, manager, agentId, session } = await managed();
+    session.emit({ type: "mcp_update", mcp: snapshot(session.state.sessionId, "alpha") });
+    await vi.waitFor(() =>
+      expect(manager.getAgent(agentId)?.runtimeInfo?.extra?.mcp).toMatchObject({ servers: [{ name: "alpha" }] }),
+    );
+    const start = runtime.startSession.bind(runtime);
+    runtime.startSession = async (input) => {
+      const next = await start(input);
+      // The new process runs Fast and reports its own MCP servers.
+      next.state = { ...next.state, fastModeEnabled: true, fastModeActive: true, mcp: snapshot(next.state.sessionId, "beta") };
+      return next;
+    };
+    const seen: Array<{ fast: unknown; servers: string[] }> = [];
+    manager.subscribe(
+      (event: AgentManagerEvent) => {
+        if (event.type !== "agent_state" || event.agent.id !== agentId) return;
+        const mcp = event.agent.runtimeInfo?.extra?.mcp as { servers?: Array<{ name: string }> } | undefined;
+        seen.push({ fast: event.agent.effectiveOptions?.fast_mode, servers: (mcp?.servers ?? []).map((s) => s.name) });
+      },
+      { replayState: false },
+    );
+    await manager.setAgentMode(agentId, "write");
+    await vi.waitFor(() => expect(seen.some((state) => state.fast === true)).toBe(true));
+    // Never the new options beside the old runtime's MCP servers.
+    expect(seen.filter((state) => state.fast === true).every((state) => !state.servers.includes("alpha"))).toBe(true);
+  });
+
+  test("an idle abort settling after the next turn began leaves that turn's question and the runtime alone", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const scheduler = new ManualIdleScheduler();
+    const { manager, agentId, session } = await managed({ scheduler, deadlineMs: 50 });
+    const first = manager.runAgent(agentId, "first").catch(() => undefined);
+    await vi.waitFor(() => expect(session.prompts).toHaveLength(1));
+    session.beginTurn();
+    session.streamAssistantText("first done");
+    session.state = { ...session.state, isStreaming: true, isCompacting: false };
+    session.finishTurn();
+    await scheduler.waitForWaits(1);
+    // The idle deadline passes: the provider aborts the turn, and that abort is slow and then fails.
+    const abort = holdFirst(session, "abort", () => {
+      throw new Error("SYNTHETIC abort failure");
+    });
+    vi.setSystemTime(Date.now() + 60);
+    scheduler.retry();
+    await abort.called;
+    // Meanwhile the user interrupts and the next turn asks a question.
+    await manager.cancelAgentRun(agentId);
+    await first;
+    session.state = { ...session.state, isStreaming: false };
+    const second = manager.runAgent(agentId, "second").catch(() => undefined);
+    await vi.waitFor(() => expect(session.prompts).toHaveLength(2));
+    session.beginTurn();
+    session.requestToolApproval({ id: "approval-2", tool: "bash", detail: "echo hi" });
+    await vi.waitFor(() => expect(manager.getPendingPermissions(agentId).map((p) => p.id)).toContain("approval-2"));
+    abort.release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(manager.getPendingPermissions(agentId).map((p) => p.id)).toContain("approval-2");
+    const provider = Reflect.get(manager.getAgent(agentId) as object, "session") as object;
+    expect(Reflect.get(provider, "runtimeDead")).toBe(false);
+    expect(manager.getAgent(agentId)?.lifecycle).not.toBe("error");
+    void second;
+  });
+});
