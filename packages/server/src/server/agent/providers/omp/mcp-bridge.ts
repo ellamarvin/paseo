@@ -20,7 +20,27 @@ export class OmpMcpBridge {
   readonly definitions: OmpRpcHostToolDefinition[] = [];
   private readonly tools = new Map<string, BridgedTool>();
   private readonly connections: McpClientConnection[] = [];
+  /** Every configured server, in config order, with its connection (null: it never connected). */
+  private readonly servers: Array<{ name: string; connection: McpClientConnection | null }> = [];
+  private readonly changeListeners = new Set<() => void>();
   private closed = false;
+
+  /**
+   * Each bridged server and where it stands, from its own MCP client: connected while the client's
+   * transport is open, disconnected once it closed or never opened. Never a connect or probe.
+   */
+  status(): Array<{ name: string; status: "connected" | "disconnected" }> {
+    return this.servers.map(({ name, connection }) => ({
+      name,
+      status: !this.closed && connection?.isOpen() ? "connected" : "disconnected",
+    }));
+  }
+
+  /** Called when a bridged server's connection closes on its own. */
+  onStatusChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
 
   static async connect(input: {
     servers: Record<string, McpServerConfig> | undefined;
@@ -49,9 +69,13 @@ export class OmpMcpBridge {
         }
       }),
     );
-    for (const connection of connections) {
+    for (const [index, serverName] of Object.keys(servers ?? {}).entries()) {
+      const connection = connections[index];
+      bridge.servers.push({ name: serverName, connection: connection?.connection ?? null });
       if (!connection) continue;
-      const { serverName } = connection;
+      connection.connection.onClosed(() => {
+        for (const listener of bridge.changeListeners) listener();
+      });
       bridge.connections.push(connection.connection);
       for (const tool of connection.connection.tools) {
         const name = bridgeName(serverName, tool.name);

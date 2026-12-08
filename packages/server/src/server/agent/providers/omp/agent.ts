@@ -107,7 +107,7 @@ import type {
   OmpSessionState,
   OmpThinkingLevel,
 } from "./rpc-types.js";
-import { OmpMcpSnapshotSchema } from "./rpc-types.js";
+import { OmpMcpSnapshotSchema, SAFE_MCP_SERVER_NAME } from "./rpc-types.js";
 import {
   parseToolArgs,
   withOmpToolIntent,
@@ -801,6 +801,7 @@ export class OmpAgentSession implements AgentSession {
   constructor(options: OmpAgentSessionOptions) {
     this.runtimeSession = options.runtimeSession;
     this.hostTools = options.hostTools;
+    this.watchBridge(options.hostTools);
     this.canStopBackgroundJobs = options.canStopBackgroundJobs;
     this.restartRuntime = options.restartRuntime;
     this.config = options.config;
@@ -1134,7 +1135,36 @@ export class OmpAgentSession implements AgentSession {
       ),
       modeId: this.currentModeId,
       // Live only: bound to this session id, never persisted (toStoredAgentRecord drops it).
-      ...(this.mcpStatus ? { extra: { mcp: this.mcpStatus } } : {}),
+      ...this.mcpExtra(),
+    };
+  }
+
+  /**
+   * The session's MCP servers: OMP's own (its last report for this session) and the ones Paseo bridges
+   * for it (each from its own client), names only, at most 64 listed and the rest counted. `partial`:
+   * OMP has not reported its own, so the list is not complete. Nothing when neither is known.
+   */
+  private mcpExtra(): { extra?: { mcp: Record<string, unknown> } } {
+    const omp = this.mcpStatus?.sessionId === this.state.sessionId ? this.mcpStatus : null;
+    const bridged = this.closed ? [] : (this.hostTools?.bridge?.status() ?? []);
+    if (!omp && !bridged.length) return {};
+    const safe = bridged.filter((server) => SAFE_MCP_SERVER_NAME.test(server.name));
+    const all = [
+      ...(omp?.servers ?? []).map((server) => ({ ...server, source: "omp" })),
+      ...safe.map((server) => ({ ...server, source: "paseo" })),
+    ];
+    const servers = all.slice(0, 64);
+    const omitted = (omp?.omitted ?? 0) + bridged.length - safe.length + all.length - servers.length;
+    return {
+      extra: {
+        mcp: {
+          sessionId: this.state.sessionId,
+          settled: omp ? omp.settled : true,
+          partial: !omp,
+          servers,
+          ...(omitted > 0 ? { omitted } : {}),
+        },
+      },
     };
   }
 
@@ -1157,6 +1187,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private publishRuntimeInfo(): void {
+    if (this.closed) return;
     this.emit({
       type: "runtime_info_changed",
       provider: this.provider,
@@ -1164,6 +1195,12 @@ export class OmpAgentSession implements AgentSession {
     });
   }
 
+  /** A bridged server whose connection closes changes the status; only the current bridge speaks. */
+  private watchBridge(hostTools: OmpHostToolRouter | undefined): void {
+    hostTools?.bridge?.onStatusChange(() => {
+      if (hostTools === this.hostTools) this.publishRuntimeInfo();
+    });
+  }
   async getAvailableModes(): Promise<AgentMode[]> {
     return [...OMP_MODES];
   }
@@ -1205,13 +1242,12 @@ export class OmpAgentSession implements AgentSession {
         this.backgroundJobKillRequestIds.clear();
         this.runtimeSession = next;
         this.hostTools = restarted.hostTools;
+        this.watchBridge(restarted.hostTools);
         this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
         // A new OMP process numbers its MCP snapshots from 1 again; the old one's is over.
-        if (this.mcpStatus) {
-          this.mcpStatus = null;
-          this.publishRuntimeInfo();
-        }
-        this.installState(state);
+        this.mcpStatus = null;
+        this.publishRuntimeInfo();
+        this.installState(state, next);
         this.currentModeId = modeId;
         this.config.modeId = modeId;
         this.runtimeDead = false;
@@ -1322,10 +1358,11 @@ export class OmpAgentSession implements AgentSession {
     const messages = this.messagesAwaitingAsyncWork;
     if (!turnId || !messages) return;
     try {
-      const state = await this.runtimeSession.getState();
+      const runtime = this.runtimeSession;
+      const state = await runtime.getState();
       // The run resumed, ended, or was interrupted while the state check was in flight.
       if (this.activeTurnId !== turnId || this.messagesAwaitingAsyncWork !== messages) return;
-      this.installState(state);
+      this.installState(state, runtime);
       if (isOmpSessionSettled(state)) this.completeTurn(turnId, messages);
     } catch (error) {
       // The job is stopped either way, so this must not surface as a failed Stop.
@@ -1430,12 +1467,13 @@ export class OmpAgentSession implements AgentSession {
     if (this.closed) {
       return;
     }
-    // A closed session has no connections: the agent's snapshot must not keep the last report.
-    if (this.mcpStatus) {
-      this.mcpStatus = null;
-      this.publishRuntimeInfo();
-    }
     this.closed = true;
+    // A closed session has no connections: the agent's snapshot must not keep the last report
+    // (mcpExtra reports nothing once closed, the bridge included).
+    if (this.mcpStatus || this.hostTools?.bridge) {
+      this.mcpStatus = null;
+      this.emit({ type: "runtime_info_changed", provider: this.provider, runtimeInfo: this.runtimeInfoFromState() });
+    }
     this.unsubscribeRuntime?.();
     this.usagePoller.close();
     this.cancelNoTurnPromptCompletion();
@@ -2162,7 +2200,7 @@ export class OmpAgentSession implements AgentSession {
     this.usagePoller.stopTurn();
     this.clearBackgroundWork();
     // No process, no connections: whatever OMP last reported is unknown now.
-    if (this.mcpStatus) {
+    if (this.mcpStatus || this.hostTools?.bridge) {
       this.mcpStatus = null;
       this.publishRuntimeInfo();
     }
@@ -2609,8 +2647,9 @@ export class OmpAgentSession implements AgentSession {
         return;
       }
       try {
-        const state = await this.runtimeSession.getState();
-        this.installState(state);
+        const runtime = this.runtimeSession;
+        const state = await runtime.getState();
+        this.installState(state, runtime);
         if (this.closed || !this.activeTurnStarted || this.currentTurnIdForEvent() !== turnId) {
           // An interrupt settled this turn while the state check was in flight.
           return;
@@ -2655,12 +2694,14 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private async refreshState(): Promise<void> {
-    this.installState(await this.runtimeSession.getState());
+    const runtime = this.runtimeSession;
+    this.installState(await runtime.getState(), runtime);
   }
 
   // The runtime owns Fast: whatever it reports is what the session now runs with, so every state
-  // read from the runtime is installed here and a difference is published once.
-  private installState(state: OmpSessionState): void {
+  // read from the runtime is installed here and a difference is published once. `from`: the runtime
+  // that answered; a reply from an exited or replaced one, or after close, never sets the MCP status.
+  private installState(state: OmpSessionState, from: OmpRuntimeSession): void {
     const before = this.state.fastModeEnabled;
     this.state = state;
     if (this.state.fastModeEnabled !== before && typeof this.state.fastModeEnabled === "boolean") {
@@ -2671,6 +2712,7 @@ export class OmpAgentSession implements AgentSession {
         patch: { fast_mode: this.state.fastModeEnabled },
       });
     }
+    if (this.closed || from !== this.runtimeSession) return;
     // A snapshot of another session is dropped here even when this state carries none.
     if (this.acceptMcpStatus(state.mcp)) this.publishRuntimeInfo();
   }

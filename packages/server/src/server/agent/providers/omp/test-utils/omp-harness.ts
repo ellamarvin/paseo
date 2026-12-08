@@ -636,6 +636,16 @@ export class OmpHarness {
     return this.omp.latestSession().abortRequested;
   }
 
+  /** The MCP status the session reports now (`runtimeInfo.extra.mcp`), read through the provider's own refresh. */
+  async mcpStatus(): Promise<unknown> {
+    return (await this.requireSession().getRuntimeInfo()).extra?.mcp;
+  }
+
+  /** Every `runtime_info_changed` the session published, oldest first. */
+  publishedMcp(): unknown[] {
+    return this.events.flatMap((event) => (event.type === "runtime_info_changed" ? [event.runtimeInfo.extra?.mcp] : []));
+  }
+
   runtime() {
     return this.omp.latestSession();
   }

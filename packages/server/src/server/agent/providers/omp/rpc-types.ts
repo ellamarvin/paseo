@@ -148,7 +148,7 @@ const OmpContextUsageSchema = z
   .passthrough();
 
 /** A server name that can be shown as is: never a URL, path, command or anything with spaces. */
-const SAFE_MCP_SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const SAFE_MCP_SERVER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
  * OMP's read-only MCP connection status of one session (`get_state.mcp`, `mcp_update`). Only these
@@ -165,7 +165,7 @@ export const OmpMcpSnapshotSchema = z
       .array(
         z.object({
           name: z.string(),
-          status: z.enum(["connected", "connecting", "disconnected"]),
+          status: z.enum(["connected", "idle", "connecting", "disconnected"]),
         }),
       )
       .max(64),

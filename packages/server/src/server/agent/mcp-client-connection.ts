@@ -29,6 +29,10 @@ export interface McpClientConnection {
     signal?: AbortSignal,
   ): Promise<PaseoToolResult>;
   close(): Promise<void>;
+  /** False once the transport closed (a stdio server exited, the stream dropped) or `close()` ran. */
+  isOpen(): boolean;
+  /** Called when the transport closes on its own; the server's state is then `isOpen() === false`. */
+  onClosed(listener: () => void): void;
 }
 
 export interface ConnectMcpServerInput {
@@ -77,6 +81,17 @@ function createConnection(
   let client = initial;
   let renewing: Promise<Client> | undefined;
   let closed: Promise<void> | undefined;
+  let lost = false;
+  const closedListeners = new Set<() => void>();
+  // Only the client in use speaks for the connection: a renewed one replaces a stale one's verdict.
+  const watch = (target: Client) => {
+    target.onclose = () => {
+      if (target !== client || lost) return;
+      lost = true;
+      for (const listener of closedListeners) listener();
+    };
+  };
+  watch(initial);
   // A stateful HTTP server forgets a session when it restarts or expires it, and answers 404.
   // The protocol then asks the client to start a new session.
   function renew(stale: Client): Promise<Client> {
@@ -88,6 +103,8 @@ function createConnection(
           throw new Error("MCP connection closed while it reconnected");
         }
         client = next.client;
+        lost = false;
+        watch(client);
         void terminate(stale);
         return client;
       })
@@ -131,6 +148,10 @@ function createConnection(
         .catch(() => undefined)
         .then(() => terminate(client));
       return closed;
+    },
+    isOpen: () => !closed && !lost,
+    onClosed(listener) {
+      closedListeners.add(listener);
     },
   };
 }
