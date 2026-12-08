@@ -1430,6 +1430,11 @@ export class OmpAgentSession implements AgentSession {
     if (this.closed) {
       return;
     }
+    // A closed session has no connections: the agent's snapshot must not keep the last report.
+    if (this.mcpStatus) {
+      this.mcpStatus = null;
+      this.publishRuntimeInfo();
+    }
     this.closed = true;
     this.unsubscribeRuntime?.();
     this.usagePoller.close();
